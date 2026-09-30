@@ -7,6 +7,8 @@ import net from 'node:net';
 import tls from 'node:tls';
 import zlib from 'node:zlib';
 import { createGate, requestAllowed } from './gate.js';
+import { createPublisher } from './publish.js';
+import { createReloader } from './reload.js';
 import { createReviewRoutes } from './routes.js';
 
 const OVERLAY_TAG = '<script type="module" src="/__review/overlay.js"></script>';
@@ -40,8 +42,9 @@ function wantsDocument(req) {
   return req.method === 'GET' && String(req.headers.accept ?? '').includes('text/html') && !req.headers['hx-request'] && !req.headers['x-requested-with'];
 }
 
-function unreachable(target, error) {
-  return `<!doctype html><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>Dev server not answering</title>
+function unreachable(target, error, retry) {
+  // With reload on, the dev server is probably restarting after a change: try again by itself.
+  return `<!doctype html><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">${retry ? '<meta http-equiv="refresh" content="2">' : ''}<title>Dev server not answering</title>
 <body style="font:16px/1.5 system-ui,sans-serif;max-width:520px;margin:15vh auto;padding:0 16px;color:#17191c">
 <h1 style="font-size:22px">Your dev server isn’t answering</h1>
 <p>claude-review forwards this page to <code>${target}</code>, which refused the connection (${error}). Start your dev server, then reload.</p></body>`;
@@ -57,15 +60,23 @@ function unreachable(target, error) {
  * @param o.phoneFrame   open desktop visitors inside a phone frame
  * @param o.screenshots  render a screenshot per comment
  * @param o.onComment    callback(comment)
+ * @param o.cwd          project folder (default: the current directory): watched by `reload`, where `publish` runs
+ * @param o.reload       reload open pages when project files change (dev servers without hot reload)
+ * @param o.attempts     wrong passwords per address before an hour of lockout (default 1)
+ * @param o.devices      how many devices may sign in with the password (default 3, 0 = no limit)
+ * @param o.publish      `{ command, label }`: the publish button (see src/publish.js)
+ * @param o.onPublish    callback(state) when a publish ends
  * @returns {Promise<import('node:http').Server>}
  */
-export function startProxy({ store, target, port = 5180, host = '0.0.0.0', lang = 'auto', phoneFrame = false, screenshots = true, onComment }) {
+export function startProxy({ store, target, port = 5180, host = '0.0.0.0', lang = 'auto', phoneFrame = false, screenshots = true, onComment, cwd = process.cwd(), reload = false, attempts, devices, publish, onPublish, onReload }) {
   const upstream = new URL(target);
   const secure = upstream.protocol === 'https:';
   const client = secure ? https : http;
   const upstreamPort = Number(upstream.port) || (secure ? 443 : 80);
-  const gate = createGate(store, { lang });
-  const routes = createReviewRoutes(store, { lang, screenshots, onComment });
+  const gate = createGate(store, { lang, attempts, devices });
+  const reloader = reload ? createReloader({ root: cwd, reviewDir: store.root, target, onReload }) : null;
+  const publisher = publish?.command ? createPublisher(store, { command: publish.command, label: publish.label, cwd, onFinish: onPublish }) : null;
+  const routes = createReviewRoutes(store, { lang, screenshots, onComment, reloader, publisher });
 
   const forwardHeaders = (req) => {
     const headers = { ...req.headers, host: upstream.host, 'accept-encoding': 'identity' };
@@ -118,13 +129,17 @@ export function startProxy({ store, target, port = 5180, host = '0.0.0.0', lang 
     outgoing.on('error', (err) => {
       if (res.headersSent) return res.destroy();
       res.writeHead(502, { 'content-type': 'text/html; charset=utf-8', 'cache-control': 'no-store' });
-      res.end(unreachable(upstream.origin, err.code ?? err.message));
+      res.end(unreachable(upstream.origin, err.code ?? err.message, Boolean(reloader)));
     });
     req.pipe(outgoing);
   }
 
   const server = http.createServer((req, res) => {
     gate(req, res, () => routes(req, res, () => forward(req, res)));
+  });
+  server.on('close', () => {
+    reloader?.close();
+    publisher?.cancel(); // never leave a publish running without anyone to follow it
   });
 
   // WebSockets (HMR): same password rule, then a raw pipe to the dev server with the host rewritten.

@@ -1,6 +1,6 @@
 // The `.review/` file protocol (docs/protocol.md). Shared by the dev-server middleware, the CLI, the MCP server
 // and the watcher, so any of them can run on its own. No dependencies.
-import { appendFileSync, chmodSync, existsSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from 'node:fs';
+import { appendFileSync, chmodSync, existsSync, mkdirSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { join, relative, resolve } from 'node:path';
 
 /** Parses a KEY=VALUE file (comments and blank lines ignored). */
@@ -69,6 +69,10 @@ export function createStore(dir = '.review') {
     tunnelEnv: join(root, 'tunnel.env'),
     server: join(root, 'server.json'),
     pages: join(root, 'pages'),
+    config: join(root, 'config.json'),
+    devices: join(root, 'devices.json'),
+    lockouts: join(root, 'lockouts.json'),
+    publish: join(root, 'publish'),
   };
 
   const ensure = () => mkdirSync(paths.inbox, { recursive: true });
@@ -164,6 +168,34 @@ export function createStore(dir = '.review') {
     return { token: env.TUNNEL_TOKEN ?? '', host: env.TUNNEL_HOST ?? '' };
   };
 
+  const readJson = (file, fallback) => {
+    if (!existsSync(file)) return fallback;
+    try {
+      return JSON.parse(readFileSync(file, 'utf8'));
+    } catch {
+      return fallback;
+    }
+  };
+  const writePrivateJson = (file, value) => {
+    mkdirSync(root, { recursive: true });
+    writeFileSync(file, `${JSON.stringify(value, null, 2)}\n`, { mode: 0o600 });
+    chmodSync(file, 0o600);
+  };
+
+  /** Devices signed in with the password, in sign-in order: `{ n, id, label, firstSeen, lastSeen }`. */
+  const devices = () => readJson(paths.devices, { devices: [] }).devices ?? [];
+  const saveDevices = (list) => writePrivateJson(paths.devices, { devices: list });
+
+  /** Wrong-password times per address: `{ "<address>": [<ms>, …] }`. Kept on disk so a restart doesn't reset them. */
+  const lockouts = () => readJson(paths.lockouts, {});
+  const saveLockouts = (map) => writePrivateJson(paths.lockouts, map);
+  /** Lifts every lockout; returns how many addresses were locked out or had failures. */
+  function clearLockouts() {
+    const count = Object.keys(lockouts()).length;
+    if (existsSync(paths.lockouts)) rmSync(paths.lockouts);
+    return count;
+  }
+
   function readServerInfo() {
     if (!existsSync(paths.server)) return null;
     try {
@@ -195,6 +227,11 @@ export function createStore(dir = '.review') {
     appendLog,
     gate,
     tunnel,
+    devices,
+    saveDevices,
+    lockouts,
+    saveLockouts,
+    clearLockouts,
     readServerInfo,
     writeServerInfo,
   };
