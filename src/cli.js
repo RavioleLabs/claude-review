@@ -3,8 +3,9 @@ import { appendFileSync, existsSync, readFileSync } from 'node:fs';
 import net from 'node:net';
 import os from 'node:os';
 import { basename, join, relative, resolve } from 'node:path';
+import { readConfig, startOptions } from './config.js';
 import { resolveReviewDir } from './discover.js';
-import { generatePassword, setPassword } from './gate.js';
+import { generatePassword, LOCKOUT_MS, setPassword } from './gate.js';
 import { runMcpServer } from './mcp.js';
 import { startProxy } from './proxy.js';
 import { createStore, formatLogLine } from './store.js';
@@ -25,11 +26,14 @@ Other commands
   show <id>           One comment as JSON
   reply <id> <text>   Answer a comment (appears on the reviewer's screen, marks it done)
   note <text>         Add to the change log (/__review/journal)
-  password [new|<v>]  Show the review password, or set a new one
-  status              Review directory, addresses, password, counts
+  password [new|<v>]  Show the review password, or set a new one (signs every device out)
+  devices             Devices signed in with the password
+  devices remove <n>  Sign one out and free its spot
+  unlock              Lift the lockouts after wrong passwords
+  status              Review directory, addresses, password, devices, counts
   mcp                 Run the MCP server (stdio)
 
-start options
+start options (also settable in .review/config.json — the command line wins)
   --port <n>          Dev server port (default: detected — ${DEV_PORTS.slice(0, 6).join(', ')}…)
   --target <url>      Dev server URL instead of --port (e.g. https://localhost:8443)
   --listen <n>        Port of the review address (default 5180)
@@ -38,6 +42,10 @@ start options
   --lang <en|fr>      Interface language (default: the reviewer's browser)
   --local             This computer only (no access from the local network)
   --no-screenshots    Don't render screenshots
+  --reload            Reload open pages when project files change (dev servers without hot reload)
+  --attempts <n>      Wrong passwords per address before an hour of lockout (default 1)
+  --devices <n>       Devices allowed to sign in with the password (default 3, 0 = no limit)
+  --publish <cmd>     Add a publish button that runs <cmd> in the project
 
   --dir <path>        Review directory (default: ./.review, or the one found in the project)
 `;
@@ -45,7 +53,7 @@ start options
 function parseArgs(argv) {
   const flags = {};
   const args = [];
-  const valued = new Set(['port', 'target', 'listen', 'lang', 'dir']);
+  const valued = new Set(['port', 'target', 'listen', 'lang', 'dir', 'attempts', 'devices', 'publish']);
   for (let i = 0; i < argv.length; i++) {
     const a = argv[i];
     if (a.startsWith('--')) {
@@ -124,8 +132,15 @@ async function start(flags) {
   const store = createStore(flags.dir ? resolve(flags.dir) : join(process.cwd(), '.review'));
   store.ensure();
   ensureGitignored(store.root);
+  let options;
+  try {
+    options = startOptions(flags, readConfig(store));
+  } catch (err) {
+    console.error(err.message);
+    process.exit(1);
+  }
 
-  const target = flags.target ?? (flags.port ? `http://localhost:${flags.port}` : await detectDevServer());
+  const target = options.target ?? (await detectDevServer());
   if (!target) {
     console.error(`No dev server found on ports ${DEV_PORTS.join(', ')}.\nStart it first, or tell me where it is: claude-review start --port <n>`);
     process.exit(1);
@@ -138,34 +153,43 @@ async function start(flags) {
     setPassword(store, password);
   }
 
-  const host = flags.local ? '127.0.0.1' : '0.0.0.0';
-  const port = await freePort(Number(flags.listen ?? 5180), host);
+  const host = options.local ? '127.0.0.1' : '0.0.0.0';
+  const port = await freePort(options.listen, host);
   const server = await startProxy({
     store,
     target,
     port,
     host,
-    lang: flags.lang ?? 'auto',
-    phoneFrame: Boolean(flags.phone),
-    screenshots: !flags['no-screenshots'],
+    lang: options.lang,
+    phoneFrame: options.phone,
+    screenshots: options.screenshots,
+    reload: options.reload,
+    attempts: options.attempts,
+    devices: options.devices,
+    publish: options.publish,
     onComment: (c) => console.log(`  ↳ ${formatLogLine(c)}`),
+    onPublish: (s) => console.log(`  ↳ ${options.publish.label || 'Publish'} #${s.id} ${s.status}${s.line ? `: ${s.line}` : ''}`),
   });
 
   const local = `http://localhost:${port}`;
-  const lanIp = flags.local ? null : lanAddress();
+  const lanIp = options.local ? null : lanAddress();
   const lan = lanIp ? `http://${lanIp}:${port}` : null;
   store.writeServerInfo({ proxy: local, lan, target, publicUrl: null, pid: process.pid, startedAt: new Date().toISOString() });
 
   const pad = (label) => `  ${label.padEnd(18)}`;
+  const signedIn = store.devices().length;
   console.log(`\n  claude-review ▸ reviewing ${target}\n`);
   console.log(`${pad('On this computer')}${local}`);
   if (lan) console.log(`${pad('On your phone')}${lan}   (same Wi-Fi)`);
-  console.log(`${pad('Password')}${password}   (asked once per device, never on this computer)`);
+  console.log(`${pad('Password')}${password}   (${options.attempts === 1 ? 'one try' : `${options.attempts} tries`} per address, never asked on this computer)`);
+  console.log(`${pad('Devices')}${options.devices ? `${signedIn}/${options.devices}` : signedIn} signed in   (claude-review devices)`);
   console.log(`${pad('Change log')}${local}/__review/journal`);
+  if (options.reload) console.log(`${pad('Reload')}pages reload when project files change`);
+  if (options.publish) console.log(`${pad('Publish button')}${options.publish.label ? `“${options.publish.label}” ` : ''}runs: ${options.publish.command}`);
   console.log(`\n  Comments land in ${relative(process.cwd(), store.root) || '.review'}/ — in Claude Code: “watch the review” (claude-review plugin), or run: claude-review watch\n`);
 
   let tunnel = null;
-  if (flags.public) {
+  if (options.public) {
     console.log('  Opening the public link…');
     tunnel = startTunnel({
       store,
@@ -187,6 +211,8 @@ async function start(flags) {
   process.on('SIGINT', stop);
   process.on('SIGTERM', stop);
 }
+
+const day = (iso) => (iso ? new Date(iso).toLocaleString('en-GB', { day: '2-digit', month: 'short', hour: '2-digit', minute: '2-digit' }) : '—');
 
 export async function main(argv) {
   const { flags, args } = parseArgs(argv);
@@ -238,6 +264,25 @@ export async function main(argv) {
       setPassword(store, next);
       return console.log(`Password set: ${next}\n(everyone signed in is signed out)`);
     }
+    case 'devices': {
+      const [action, n] = rest;
+      const list = store.devices();
+      if (action === 'remove') {
+        const device = list.find((d) => d.n === Number(n));
+        if (!device) return fail(`No device #${n}. See: claude-review devices`);
+        store.saveDevices(list.filter((d) => d !== device));
+        return console.log(`Device #${device.n} (${device.label}) signed out; its spot is free.`);
+      }
+      if (action) return fail('usage: claude-review devices [remove <n>]');
+      if (!list.length) return console.log('No device signed in yet (this computer never needs to).');
+      for (const d of list) console.log(`#${d.n}  ${d.label.padEnd(20)}  first ${day(d.firstSeen)}  ·  last ${day(d.lastSeen)}`);
+      return;
+    }
+    case 'unlock': {
+      const locked = Object.values(store.lockouts()).filter((times) => times.some((t) => Date.now() - t < LOCKOUT_MS)).length;
+      store.clearLockouts();
+      return console.log(locked ? `Unlocked ${locked} address${locked > 1 ? 'es' : ''}.` : 'No address was locked out.');
+    }
     case 'status': {
       const info = store.readServerInfo() ?? {};
       const running = alive(info.pid);
@@ -246,6 +291,7 @@ export async function main(argv) {
       if (running && info.lan) console.log(`Local network     ${info.lan}`);
       if (running && info.publicUrl) console.log(`Public link       ${info.publicUrl}`);
       console.log(`Password          ${store.gate().password ? 'set' : 'not set'}`);
+      console.log(`Devices           ${store.devices().length} signed in`);
       console.log(`Comments          ${store.ids().length} total, ${store.comments({ status: 'open' }).length} open`);
       return;
     }

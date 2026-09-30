@@ -77,7 +77,7 @@ test('pages/ cannot escape the review directory', async () => {
   assert.equal(res.status, 404);
 });
 
-test('with a password: remote visitors must sign in, three tries, this computer never asked', async () => {
+test('with a password: remote visitors must sign in, one try, this computer never asked', async () => {
   setPassword(store, 'right-password-1');
   assert.equal((await request(`${base}/`, { headers: page })).status, 200, 'local requests pass');
   const login = await request(`${base}/`, { headers: { ...page, ...remote } });
@@ -94,8 +94,6 @@ test('with a password: remote visitors must sign in, three tries, this computer 
 
   const attacker = { ...remote, 'cf-connecting-ip': '198.51.100.9' };
   const wrong = { method: 'POST', headers: { ...attacker, 'content-type': 'application/x-www-form-urlencoded' }, body: 'password=nope' };
-  assert.equal((await request(`${base}/__gate`, wrong)).status, 401);
-  assert.equal((await request(`${base}/__gate`, wrong)).status, 401);
   assert.equal((await request(`${base}/__gate`, wrong)).status, 429);
   const locked = { ...wrong, body: 'password=right-password-1' };
   assert.equal((await request(`${base}/__gate`, locked)).status, 429, 'locked even with the right password');

@@ -1,8 +1,11 @@
 // End-to-end: the demo app (React on Vite), behind `claude-review start`, driven by Chromium.
 //   npm run test:e2e
 import assert from 'node:assert/strict';
-import { spawn } from 'node:child_process';
-import { existsSync, readFileSync, writeFileSync } from 'node:fs';
+import { execFileSync, spawn } from 'node:child_process';
+import { existsSync, mkdtempSync, readFileSync, writeFileSync } from 'node:fs';
+import http from 'node:http';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { chromium } from 'playwright';
 import { rmSync } from 'node:fs';
@@ -13,6 +16,7 @@ const root = fileURLToPath(new URL('..', import.meta.url));
 const BIN = `${root}bin/claude-review`;
 const DEV_PORT = 5199;
 const LISTEN = 5190;
+const PLAIN_PORT = 5198;
 const dir = tempDir();
 const children = [];
 const step = (msg) => console.log(`✔ ${msg}`);
@@ -130,13 +134,22 @@ try {
   await until(async () => (await desk.locator('#route').textContent()) === '/menu', 'frame follows the route');
   step('journal and phone frame');
 
+  // A wrong password locks the address out at once, even for the right one.
+  const guesser = await (await browser.newContext({ extraHTTPHeaders: { 'cf-connecting-ip': '203.0.113.8' } })).newPage();
+  await guesser.goto(`http://localhost:${LISTEN}/menu`);
+  await guesser.locator('input[name=password]').fill('wrong');
+  await guesser.getByRole('button', { name: 'Enter' }).click();
+  await guesser.getByRole('alert', { name: '' }).filter({ hasText: 'locked out for an hour' }).waitFor();
+  await guesser.goto(`http://localhost:${LISTEN}/menu`);
+  await guesser.locator('input[name=password]').fill(password);
+  await guesser.getByRole('button', { name: 'Enter' }).click();
+  await guesser.getByRole('alert').filter({ hasText: 'locked out' }).waitFor();
+  step('one wrong password locks the address out');
+
   // A remote reviewer (as relayed by a tunnel): password first, then the app with live updates.
   const remote = await browser.newContext({ viewport: { width: 390, height: 844 }, extraHTTPHeaders: { 'cf-connecting-ip': '203.0.113.9' } });
   const r = await remote.newPage();
   await r.goto(`http://localhost:${LISTEN}/menu`);
-  await r.locator('input[name=password]').fill('wrong');
-  await r.getByRole('button', { name: 'Enter' }).click();
-  await r.getByRole('alert').waitFor();
   await r.locator('input[name=password]').fill(password);
   await r.getByRole('button', { name: 'Enter' }).click();
   await r.getByRole('heading', { name: 'Menu' }).waitFor();
@@ -145,6 +158,50 @@ try {
   await until(() => r.evaluate(() => getComputedStyle(document.querySelector('h1')).color === 'rgb(0, 0, 200)'), 'remote hot update');
   writeFileSync(cssFile, css);
   step('remote reviewer: password, app, live updates over the guarded WebSocket');
+  assert.match(execFileSync(process.execPath, [BIN, 'devices', '--dir', dir], { encoding: 'utf8' }), /#1 {2}Linux · Chrome|#1 {2}\S+ · \S+/);
+  step('the device is listed');
+
+  // ── A dev server without hot reload, with reload and a publish button ──
+  const site = mkdtempSync(join(tmpdir(), 'claude-review-site-'));
+  const html = (title) => `<!doctype html><html><head><title>${title}</title></head><body style="height:3000px"><h1>${title}</h1></body></html>`;
+  writeFileSync(join(site, 'index.html'), html('Version 1'));
+  writeFileSync(join(site, 'ship.sh'), 'echo "Tests: 12 passed"; sleep 1; echo "Live: v2"\n');
+  const plain = http.createServer((req, res) => {
+    res.writeHead(200, { 'content-type': 'text/html; charset=utf-8' });
+    res.end(readFileSync(join(site, 'index.html')));
+  });
+  await new Promise((done) => plain.listen(PLAIN_PORT, '127.0.0.1', done));
+  const siteDir = join(site, '.review');
+  const shipping = run(process.execPath, [BIN, 'start', '--port', String(PLAIN_PORT), '--listen', String(LISTEN + 1), '--dir', siteDir, '--lang', 'fr', '--reload', '--publish', 'sh ship.sh'], { cwd: site });
+  await until(() => shipping.output().includes('Publish button'), 'second proxy banner');
+  const p = await context.newPage();
+  await p.goto(`http://localhost:${LISTEN + 1}/`);
+  await p.getByRole('button', { name: 'Mettre en ligne' }).waitFor();
+  await p.evaluate(() => window.scrollTo(0, 800));
+  writeFileSync(join(site, 'index.html'), html('Version 2'));
+  await p.getByRole('heading', { name: 'Version 2' }).waitFor({ timeout: 10_000 });
+  await until(() => p.evaluate(() => window.scrollY === 800), 'scroll kept after the reload');
+  step('reload on change for a server without hot reload, scroll kept');
+
+  await p.getByRole('button', { name: 'Mettre en ligne' }).click();
+  await p.getByRole('button', { name: 'Mettre en ligne maintenant' }).click();
+  await p.locator('.cr-card', { hasText: 'en cours' }).waitFor();
+  await p.locator('.cr-toast', { hasText: 'Mettre en ligne : Live: v2' }).waitFor({ timeout: 10_000 });
+  await p.locator('.cr-card', { hasText: 'terminé' }).waitFor();
+  assert.match(readFileSync(join(siteDir, 'publish', '1.log'), 'utf8'), /Tests: 12 passed/);
+  step('publish button: runs, shows progress, reports the last line');
+
+  const reloaded = p.waitForEvent('load');
+  writeFileSync(join(site, 'ship.sh'), 'echo "Tests: 1 failed"; exit 1\n'); // a project file: the page reloads
+  await reloaded;
+  await p.getByRole('button', { name: 'Mettre en ligne', exact: true }).click();
+  await p.getByRole('button', { name: 'Mettre en ligne maintenant' }).click();
+  await p.locator('.cr-card', { hasText: 'échec' }).waitFor({ timeout: 10_000 });
+  await until(() => existsSync(join(siteDir, 'inbox', '1.json')), 'failure filed as a comment');
+  assert.equal(JSON.parse(readFileSync(join(siteDir, 'inbox', '1.json'), 'utf8')).author, 'claude-review');
+  step('a failed publish is filed as a comment for Claude');
+  plain.close();
+  rmSync(site, { recursive: true, force: true });
 
   assert.deepEqual(errors, []);
   console.log('\nAll end-to-end checks passed.');

@@ -92,12 +92,31 @@ function sanitize(body) {
 }
 
 /**
+ * Actions (comment, publish) only come from the overlay itself: never from another site open in the same browser —
+ * requests from this computer skip the password, so a page elsewhere could otherwise post to localhost.
+ */
+function fromOverlay(req, { needHeader = false } = {}) {
+  if (needHeader && req.headers['x-claude-review'] !== '1') return false;
+  const site = req.headers['sec-fetch-site'];
+  if (site && site !== 'same-origin' && site !== 'none') return false;
+  const origin = req.headers.origin;
+  if (!origin) return true;
+  try {
+    return new URL(origin).host === req.headers.host;
+  } catch {
+    return false;
+  }
+}
+
+/**
  * @param store       see src/store.js
  * @param options.lang        'auto' | 'en' | 'fr'
  * @param options.screenshots render a screenshot per comment (needs Playwright)
  * @param options.onComment   called with each stored comment
+ * @param options.reloader    src/reload.js instance, when pages reload on change
+ * @param options.publisher   src/publish.js instance, when the publish button is set up
  */
-export function createReviewRoutes(store, { lang = 'auto', screenshots = true, onComment } = {}) {
+export function createReviewRoutes(store, { lang = 'auto', screenshots = true, onComment, reloader = null, publisher = null } = {}) {
   return async function reviewRoutes(req, res, next) {
     const url = new URL(req.url ?? '/', 'http://localhost');
     const path = url.pathname;
@@ -109,6 +128,16 @@ export function createReviewRoutes(store, { lang = 'auto', screenshots = true, o
       }
       if (path !== '/__review' && !path.startsWith('/__review/')) return next();
       const sub = path.slice('/__review'.length) || '/';
+
+      if (req.method === 'POST' && !fromOverlay(req, { needHeader: sub.startsWith('/publish') })) return json(res, 403, { error: 'not from the review overlay' });
+
+      if (req.method === 'POST' && (sub === '/publish' || sub === '/publish/cancel')) {
+        if (!publisher) return json(res, 404, { error: 'no publish command set up' });
+        if (sub === '/publish/cancel') return json(res, 200, { stopped: publisher.cancel(), state: publisher.state() });
+        const started = publisher.start({ by: req.reviewer ?? 'reviewer' });
+        if (started.error) return json(res, 409, { error: started.error, state: started.state });
+        return json(res, 200, { state: started });
+      }
 
       if (req.method === 'POST' && sub === '/') {
         let body;
@@ -128,12 +157,13 @@ export function createReviewRoutes(store, { lang = 'auto', screenshots = true, o
       }
 
       if (req.method !== 'GET' && req.method !== 'HEAD') return next();
-      if (sub === '/overlay.js') return send(res, 200, 'text/javascript; charset=utf-8', overlayBundle({ lang }));
+      if (sub === '/overlay.js') return send(res, 200, 'text/javascript; charset=utf-8', overlayBundle({ lang, reload: Boolean(reloader), generation: reloader ? reloader.generation : null, publish: publisher ? { label: publisher.label } : null }));
       if (sub === '/phone.js') return send(res, 200, 'text/javascript; charset=utf-8', phoneRedirectScript());
       if (sub === '/replies') return json(res, 200, { replies: store.replies(Number(url.searchParams.get('after') ?? -1)) });
+      if (sub === '/live') return json(res, 200, { reload: reloader ? reloader.generation : null, publish: publisher ? { label: publisher.label, state: publisher.state() } : null });
       if (sub === '/pins') {
         const route = url.searchParams.get('route') ?? '/';
-        const pins = store.comments({ route: normalizeRoute(route) }).map((c) => ({
+        const pins = store.comments({ route: normalizeRoute(route) }).filter((c) => c.kind !== 'publish').map((c) => ({
           id: c.id,
           author: c.author ?? null,
           comment: c.comment,

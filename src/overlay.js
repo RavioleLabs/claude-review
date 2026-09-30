@@ -4,7 +4,10 @@
  * the UI components around it and an exact copy of the DOM, which it renders to a screenshot. Claude's replies show
  * up as toasts; earlier comments are drawn as numbered markers (amber = open, green = done), hidden with ◉.
  *
- * src/bundle.js prepends `const CONFIG = { endpoint, lang, frameName }` and the contents of src/i18n.js.
+ * With `reload` on, the page reloads itself (keeping its scroll position) once Claude's change is served. With a publish
+ * command set up, a 🚀 tab starts it, shows its last line while it runs, and stops it.
+ *
+ * src/bundle.js prepends `const CONFIG = { endpoint, lang, frameName, reload, generation, publish }` and src/i18n.js.
  */
 /* global CONFIG, t */
 
@@ -43,6 +46,9 @@
 .cr-fab[aria-pressed='true'] { background: var(--cr-accent); color: var(--cr-accent-ink); opacity: 1; }
 .cr-eye { top: calc(42% + 54px); height: 38px; border-radius: 10px 0 0 10px; font-size: 14px; }
 .cr-eye[aria-pressed='false'] { opacity: 0.45; }
+.cr-pub { top: calc(42% + 98px); height: 38px; border-radius: 10px 0 0 10px; font-size: 15px; }
+.cr-pub.running { background: #d97706; opacity: 1; animation: cr-pulse 1.4s ease-in-out infinite; }
+@keyframes cr-pulse { 50% { opacity: 0.55; } }
 .cr-layer { position: fixed; inset: 0; z-index: 2147483590; cursor: crosshair; background: rgb(36 88 211 / 0.05); }
 .cr-hint { position: fixed; top: calc(12px + env(safe-area-inset-top, 0px)); left: 50%; transform: translateX(-50%); padding: 8px 14px; border-radius: 999px;
   background: var(--cr-ink); color: var(--cr-bg); white-space: nowrap; }
@@ -73,7 +79,9 @@
   border: 1px solid var(--cr-line); box-shadow: 0 12px 36px rgb(0 0 0 / 0.3); }
 .cr-card .cr-k { display: flex; justify-content: space-between; gap: 8px; font-size: 11px; font-weight: 600; letter-spacing: 0.06em; text-transform: uppercase; color: var(--cr-muted); }
 .cr-card .cr-k b { padding: 1px 6px; border-radius: 4px; color: #fff; }
-.cr-card .cr-k b.open { background: #d97706; } .cr-card .cr-k b.done { background: #15803d; }
+.cr-card .cr-k b.open, .cr-card .cr-k b.running { background: #d97706; } .cr-card .cr-k b.done { background: #15803d; }
+.cr-card .cr-k b.failed { background: #c2410c; } .cr-card .cr-k b.cancelled, .cr-card .cr-k b.interrupted { background: #6a6f76; }
+.cr-card .cr-line { font: 13px/1.4 ui-monospace, "SF Mono", Menlo, monospace; overflow-wrap: anywhere; }
 .cr-card .cr-reply { color: var(--cr-muted); border-top: 1px dashed var(--cr-line); padding-top: 6px; }
 .cr-card button { justify-self: end; min-height: 32px; }
 `;
@@ -250,6 +258,36 @@
     let card;
     let toastNode;
     let toastTimer;
+    let reloadPending = false;
+    let publishCard = null;
+    const closePublishCard = () => {
+      publishCard?.remove();
+      publishCard = null;
+    };
+
+    // ── Reload after a change (dev servers without hot reload) ──
+    const SCROLL_KEY = 'claude-review:scroll';
+    const here = () => location.pathname + location.search;
+    const reloadNow = () => {
+      try {
+        sessionStorage.setItem(SCROLL_KEY, JSON.stringify({ href: here(), x: Math.round(window.scrollX), y: Math.round(window.scrollY) }));
+      } catch {
+        /* private mode: reload anyway */
+      }
+      location.reload();
+    };
+    try {
+      const back = JSON.parse(sessionStorage.getItem(SCROLL_KEY) ?? 'null');
+      sessionStorage.removeItem(SCROLL_KEY);
+      if (back?.href === here()) {
+        const go = () => window.scrollTo(back.x, back.y);
+        go();
+        setTimeout(go, 150); // pages that render after load
+        setTimeout(go, 600);
+      }
+    } catch {
+      /* nothing saved */
+    }
 
     const toast = (text, ms = 4000) => {
       toastNode?.remove();
@@ -265,6 +303,7 @@
       box?.remove();
       spot = undefined;
       box = undefined;
+      if (reloadPending) reloadNow();
     };
 
     const setMode = (on) => {
@@ -392,6 +431,7 @@
 
     const showCard = (p) => {
       card?.remove();
+      closePublishCard();
       card = el('div', 'cr-card');
       const head = el('div', 'cr-k');
       head.append(el('span', '', `${L.comment(p.id)}${p.author ? ` · ${p.author}` : ''}`), el('b', p.status, p.status === 'done' ? L.done : L.todo));
@@ -459,6 +499,119 @@
     }, 1000);
     void loadPins();
     setInterval(() => void loadPins(), 4000);
+
+    // ── Publish button ──
+    const publishLabel = CONFIG.publish?.label || L.publish;
+    let publishState = null;
+    let publishTab = null;
+    if (CONFIG.publish) {
+      publishTab = el('button', 'cr-tab cr-pub', '🚀');
+      publishTab.type = 'button';
+      publishTab.setAttribute('aria-label', publishLabel);
+      publishTab.title = publishLabel;
+      document.body.append(publishTab);
+    }
+    const running = () => publishState?.status === 'running';
+
+    const renderPublishCard = () => {
+      if (!publishCard) return;
+      const s = publishState;
+      publishCard.replaceChildren();
+      const head = el('div', 'cr-k');
+      head.append(el('span', '', publishLabel), s ? el('b', s.status, L.publishStatus[s.status] ?? s.status) : el('span', ''));
+      publishCard.append(head, el('div', 'cr-line', s ? s.line || (running() ? L.publishRunning : '') : L.publishNever));
+      if (s?.startedAt) {
+        const at = new Date(s.startedAt).toLocaleTimeString(lang, { hour: '2-digit', minute: '2-digit' });
+        publishCard.append(el('div', 'cr-reply', `#${s.id} · ${s.by ?? ''} · ${at}`));
+      }
+      if (!running()) publishCard.append(el('div', 'cr-reply', L.publishLead));
+      const row = el('div', 'cr-row');
+      const close = el('button', '', L.close);
+      close.type = 'button';
+      close.addEventListener('click', closePublishCard);
+      const action = el('button', 'cr-send', running() ? L.publishStop : L.publishStart);
+      action.type = 'button';
+      action.addEventListener('click', async () => {
+        action.disabled = true;
+        try {
+          const res = await fetch(`${ENDPOINT}/publish${running() ? '/cancel' : ''}`, { method: 'POST', headers: { 'X-Claude-Review': '1' } });
+          const data = await res.json().catch(() => ({}));
+          if (res.status === 409) toast(L.publishBusy);
+          else if (!res.ok) toast(L.publishError, 6000);
+          if (data.state) setPublishState(data.state);
+        } catch {
+          toast(L.publishError, 6000);
+        }
+        action.disabled = false;
+        renderPublishCard();
+      });
+      row.append(close, action);
+      publishCard.append(row);
+    };
+
+    // The run this page saw going, remembered across reloads (a publish often changes files, which reloads the page).
+    const FOLLOW_KEY = 'claude-review:publishing';
+    const following = () => {
+      try {
+        return Number(sessionStorage.getItem(FOLLOW_KEY) ?? 0);
+      } catch {
+        return 0;
+      }
+    };
+    const follow = (id) => {
+      try {
+        if (id) sessionStorage.setItem(FOLLOW_KEY, String(id));
+        else sessionStorage.removeItem(FOLLOW_KEY);
+      } catch {
+        /* private mode */
+      }
+    };
+    function setPublishState(next) {
+      const before = publishState;
+      publishState = next ?? null;
+      publishTab?.classList.toggle('running', running());
+      if (next?.status === 'running') follow(next.id);
+      else if (next && ((before?.status === 'running' && before.id === next.id) || following() === next.id)) {
+        follow(0);
+        toast(L.publishEnded(publishLabel, next.line || L.publishStatus[next.status] || next.status), 12_000);
+      }
+      renderPublishCard();
+    }
+
+    publishTab?.addEventListener('click', () => {
+      if (publishCard) return closePublishCard();
+      card?.remove();
+      publishCard = el('div', 'cr-card');
+      publishCard.setAttribute('role', 'dialog');
+      publishCard.setAttribute('aria-label', publishLabel);
+      document.body.append(publishCard);
+      renderPublishCard();
+    });
+
+    // ── Live state: reload generation and publish progress ──
+    let generation = typeof CONFIG.generation === 'number' ? CONFIG.generation : null;
+    const live = async () => {
+      try {
+        const res = await fetch(`${ENDPOINT}/live`, { cache: 'no-store' });
+        if (!res.ok) return;
+        const data = await res.json();
+        if (data.publish) setPublishState(data.publish.state);
+        if (typeof data.reload === 'number') {
+          if (generation === null) generation = data.reload;
+          else if (data.reload > generation) {
+            generation = data.reload;
+            if (box) reloadPending = true; // never lose a comment being typed
+            else reloadNow();
+          }
+        }
+      } catch {
+        /* proxy or dev server restarting */
+      }
+    };
+    if (CONFIG.reload || CONFIG.publish) {
+      void live();
+      setInterval(() => void live(), 1500);
+    }
 
     // ── Claude's replies ──
     let last = Number(saved.get(KEYS.reply) ?? '-1');
