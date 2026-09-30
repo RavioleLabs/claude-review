@@ -10,7 +10,9 @@ export const INSTALL_HINT = 'cloudflared is not installed — macOS: brew instal
  */
 export function startTunnel({ store, port, onUrl, onExit }) {
   const { token, host } = store.tunnel();
-  const args = token ? ['tunnel', '--no-autoupdate', 'run'] : ['tunnel', '--no-autoupdate', '--url', `http://127.0.0.1:${port}`];
+  // --url also for a named tunnel: one created with `cloudflared tunnel create` has no ingress rules of its own (a tunnel
+  // configured in the Cloudflare dashboard keeps its own).
+  const args = ['tunnel', '--no-autoupdate', '--url', `http://127.0.0.1:${port}`, ...(token ? ['run'] : [])];
   const env = token ? { ...process.env, TUNNEL_TOKEN: token } : { ...process.env };
   const child = spawn('cloudflared', args, { env, stdio: ['ignore', 'pipe', 'pipe'] });
   let announced = false;

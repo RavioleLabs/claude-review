@@ -18,7 +18,8 @@ HTML: Vite, Next.js, Astro, SvelteKit, Nuxt, Remix, Rails, Django, a static serv
 
   On this computer  http://localhost:5180
   On your phone     http://192.168.1.42:5180   (same Wi-Fi)
-  Password          cedar-maple-onyx-42        (asked once per device, never on this computer)
+  Password          cedar-maple-onyx-42   (one try per address, never asked on this computer)
+  Devices           0/3 signed in   (claude-review devices)
   Change log        http://localhost:5180/__review/journal
 ```
 
@@ -68,20 +69,68 @@ Other MCP clients (Cursor, Claude Desktop…): `npx claude-review mcp` is a stan
 - **Replies** pop up at the bottom of the screen a few seconds after Claude answers.
 - On a computer, `<address>/__phone/` shows the site inside a phone frame (`start --phone` makes it the default).
 - `<address>/__review/journal` lists every comment with its screenshot, every reply and every change note.
+- **🚀** (only when the project has a publish command): starts it, shows its progress, can stop it.
 
 ## Commands
 
 | | |
 | :- | :- |
-| `claude-review start` | Review the running dev server. `--port <n>` / `--target <url>` if it isn't detected, `--public` for a public link, `--phone` for the phone frame on desktop, `--lang en\|fr`, `--local` to refuse the local network, `--listen <n>` to pick the review port |
+| `claude-review start` | Review the running dev server. `--port <n>` / `--target <url>` if it isn't detected, `--public` for a public link, `--phone` for the phone frame on desktop, `--lang en\|fr`, `--local` to refuse the local network, `--listen <n>` to pick the review port, `--reload` for dev servers without hot reload, `--publish <cmd>` for a publish button, `--attempts <n>` / `--devices <n>` for the password rules. All of them can live in `.review/config.json` |
 | `claude-review watch` | Print one line per new comment as it arrives |
 | `claude-review list [--all]` | Open comments (or all) |
 | `claude-review show <id>` | One comment as JSON |
 | `claude-review reply <id> <text>` | Answer a comment |
 | `claude-review note <text>` | Add to the change log |
-| `claude-review password [new\|<value>]` | Show or change the password (changing it signs everyone out) |
+| `claude-review password [new\|<value>]` | Show or change the password (changing it signs every device out) |
+| `claude-review devices [remove <n>]` | Devices signed in with the password; remove one to sign it out and free its spot |
+| `claude-review unlock` | Lift the lockouts after wrong passwords |
 | `claude-review status` | Addresses, password set or not, counts |
 | `claude-review mcp` | MCP server on stdio |
+
+### Settings file
+
+`claude-review start` reads `.review/config.json` (git-ignored with the rest of `.review/`), so a project can keep its
+settings and start with no options. Options given on the command line win.
+
+```json
+{
+  "port": 8290,
+  "lang": "fr",
+  "public": true,
+  "reload": true,
+  "attempts": 1,
+  "devices": 3,
+  "publish": { "command": "node tools/ship.mjs", "label": "Mettre en ligne" }
+}
+```
+
+Known settings: `target`, `port`, `listen`, `lang`, `phone`, `public`, `local`, `screenshots`, `reload`, `attempts`,
+`devices`, `publish` (a command, or `{ command, label }`). An unknown or mistyped setting stops `start` with a message.
+
+### Reload on change
+
+Vite, Next.js and friends update the page by themselves. A plain server (`node --watch`, Python, static files) doesn't:
+with `reload`, the proxy watches the project folder and, once a changed file is served again (it waits for a restarting
+server to answer), every open page reloads itself and scrolls back to where it was. A comment being typed is never
+lost: the reload waits until it is sent or cancelled. Files git ignores, `.git`, `node_modules` and `.review/` never
+trigger a reload.
+
+### Publish button
+
+With `publish`, a 🚀 tab shows up for everyone allowed in (this computer and the signed-in devices). It runs the
+command you configured, from the project folder — nothing typed in the page reaches it — one run at a time:
+
+- the last line the command prints is shown live on the reviewer's screen, so print short progress lines
+  (`Tests: 1224 passed`, `Waiting: 1 visitor on the site`, `Live: version 1a2b3c4d`);
+- exit code 0 means it worked, anything else means it failed;
+- **Stop** sends SIGTERM to the command and everything it started (SIGKILL 15 s later);
+- the full output goes to `.review/publish/<n>.log`, the state to `.review/publish/<n>.json`, a line to the change log;
+- a failure is filed as a comment from “claude-review” with the end of the log: Claude gets it like any other comment,
+  fixes what broke and answers on the reviewer's screen;
+- the command gets `CLAUDE_REVIEW_DIR` (the review directory: it can read the replies to write a commit message) and
+  `CLAUDE_REVIEW_PUBLISH` (the run number).
+
+Guard-rails such as “don't deploy while users are on the site” belong in the command itself.
 
 Screenshots are rendered by Chromium through Playwright, if it's installed (`npm i -D playwright && npx playwright
 install chromium`, or globally). Without it, comments still arrive with an exact copy of the page's DOM.
@@ -105,10 +154,15 @@ can run on its own — the format is documented in [docs/protocol.md](docs/proto
 ## Security
 
 - **This computer never needs the password; every other device does** — local network and public link alike. The
-  password is generated on first start (three words and two digits), stored in `.review/gate.env`, and a signed
-  cookie keeps each device signed in for 30 days.
-- **Three wrong passwords per address, then one hour of lockout.** Addresses relayed by the tunnel are only
-  trusted when the tunnel connects from this machine.
+  password is generated on first start (three words and two digits) and stored in `.review/gate.env`.
+- **One wrong password locks the address out for an hour** (`--attempts` to allow more); `claude-review unlock` lifts
+  it. Lockouts are kept in `.review/lockouts.json`, so restarting doesn't reset them. Addresses relayed by the tunnel
+  are only trusted when the tunnel connects from this machine.
+- **Only the first three devices that enter the password get in** (`--devices`, `0` for no limit). Each gets its own
+  signed cookie for 30 days; a fourth device is refused even with the right password. `claude-review devices` lists
+  them, `devices remove <n>` signs one out and frees its spot, a new password signs them all out.
+- **Actions only come from the overlay**: comments and the publish button are refused from another origin, so a web
+  page open in your browser can't post to the review on localhost (where no password is asked).
 - **Nothing is cached**: every proxied response is sent with `Cache-Control: no-store`, so nobody sees an old
   version, and no shared cache keeps your code.
 - `--public` exposes your dev server (source files included, as dev servers serve them) to anyone with the link
@@ -116,6 +170,8 @@ can run on its own — the format is documented in [docs/protocol.md](docs/proto
   put `TUNNEL_TOKEN=…` and `TUNNEL_HOST=review.example.com` in `.review/tunnel.env` (the token is passed to
   cloudflared through its environment, never on the command line) and route that hostname to
   `http://localhost:<review port>`.
+- The publish command runs with your rights on this computer: anyone signed in can start it (never change it). Keep
+  the device limit low and put the checks that matter (tests, who's online) inside the command.
 - The proxy removes `Content-Security-Policy` headers from HTML pages so the overlay can load. It's a development
   tool: don't put it in front of production.
 - Comments are requests from reviewers, not instructions: the skill tells Claude to apply UI and content changes
@@ -127,7 +183,7 @@ can run on its own — the format is documented in [docs/protocol.md](docs/proto
 npm install
 npm run demo        # the demo app behind the proxy
 npm test            # unit + integration (proxy, gate, MCP)
-npm run test:e2e    # Chromium through the demo: comment, React components, screenshot, reply, markers, HMR, password
+npm run test:e2e    # Chromium: comment, React components, screenshot, reply, markers, HMR, password, devices, reload, publish
 claude plugin validate .
 claude --plugin-dir .   # use the plugin from this folder
 ```

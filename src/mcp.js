@@ -2,8 +2,8 @@
 // it is installed. Gives Claude the review comments (with their screenshot as an image), lets it reply and log changes.
 //   node src/mcp.js            (or: claude-review mcp)
 // Review directory: $CLAUDE_REVIEW_DIR, else discovered from $CLAUDE_REVIEW_PROJECT or the working directory.
-import { existsSync, readFileSync } from 'node:fs';
-import { relative } from 'node:path';
+import { existsSync, readdirSync, readFileSync } from 'node:fs';
+import { join, relative } from 'node:path';
 import { resolveReviewDir } from './discover.js';
 import { createStore } from './store.js';
 
@@ -78,6 +78,24 @@ const TOOLS = [
 const store = () => createStore(resolveReviewDir());
 const text = (t) => ({ type: 'text', text: t });
 const fmtTime = (iso) => (iso ? new Date(iso).toLocaleString('en-GB', { day: '2-digit', month: 'short', hour: '2-digit', minute: '2-digit' }) : '');
+
+/** The latest run of the publish button, if any: .review/publish/<n>.json. */
+function publishLine(s) {
+  if (!existsSync(s.paths.publish)) return '';
+  const last = readdirSync(s.paths.publish)
+    .map((f) => /^(\d+)\.json$/.exec(f)?.[1])
+    .filter(Boolean)
+    .map(Number)
+    .sort((a, b) => a - b)
+    .at(-1);
+  if (last === undefined) return '';
+  try {
+    const run = JSON.parse(readFileSync(join(s.paths.publish, `${last}.json`), 'utf8'));
+    return `Last publish: #${run.id} ${run.status}${run.line ? ` — ${run.line}` : ''} (log: ${join(s.paths.publish, `${run.id}.log`)})`;
+  } catch {
+    return '';
+  }
+}
 
 function summary(c) {
   const label = c.target?.label ?? c.target?.text;
@@ -186,7 +204,9 @@ async function callTool(name, args, requestId) {
         info.lan ? `Local network: ${info.lan}` : '',
         info.publicUrl ? `Public link: ${info.publicUrl}` : 'Public link: none (npx claude-review start --public)',
         `Password: ${s.gate().password ? 'set (in .review/gate.env)' : 'not set'}`,
+        `Devices signed in: ${s.devices().length}`,
         `Comments: ${s.ids().length} total, ${open} open`,
+        publishLine(s),
       ].filter(Boolean);
       return { content: [text(lines.join('\n'))] };
     }

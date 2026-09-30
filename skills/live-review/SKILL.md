@@ -18,7 +18,10 @@ to make this work.
    phone frame on computers. (If `claude-review` isn't on PATH: `node "${CLAUDE_PLUGIN_ROOT}/bin/claude-review" start`,
    or `npx claude-review start`.)
 3. Read its output and give the user, in their language: the address for their phone (and the public link if any)
-   and the password. The password is only asked once per device, never on this computer.
+   and the password. The password is only asked once per device, never on this computer. One wrong try locks that
+   address out for an hour (`claude-review unlock` lifts it), and only the first three devices get in
+   (`claude-review devices`, `devices remove <n>` frees a spot). Settings may already be in `.review/config.json`:
+   then plain `claude-review start` is enough.
 4. Screenshots need Playwright in the project or globally (`npm i -D playwright && npx playwright install chromium`).
    Without it, comments still arrive — with the DOM copy but no image. Offer to install it once; don't insist.
 
@@ -34,7 +37,8 @@ in a loop. Keep listening until the user says to stop.
    (text, aria-label, test id, CSS path) and the component names — they tell you which file to open.
 2. Make the smallest change that does what was asked, in the project's own style and design system. Several
    comments on the same thing: handle them together.
-3. Don't restart the dev server: it reloads the page by itself. If the change can break tests, run the relevant ones.
+3. Don't restart the dev server: it reloads the page by itself (with `reload` on, the proxy reloads the page once the
+   change is served). If the change can break tests, run the relevant ones.
 4. `reply(id, text)`: one short sentence in the reviewer's language saying what changed ("Logo centred."). It pops up
    on their screen and the comment's marker turns green.
 5. If a comment is unclear or asks for something risky (deleting data, security), reply with the question instead
@@ -43,6 +47,14 @@ in a loop. Keep listening until the user says to stop.
 Be quick and quiet: no long explanations in the chat for each comment — the reply is the answer. Tell the user in
 the chat only about what needs their decision. Changes you make without a comment: `add_note(text)`, so the change
 log stays complete.
+
+## The publish button
+
+When the project has a publish command (`publish` in `.review/config.json`), reviewers can start it from the 🚀 tab.
+Don't start it yourself unless the user asks. A failed run arrives as a comment from “claude-review” with the end of
+its log (full log in `.review/publish/<n>.log`): find the cause, fix it in the project, reply saying what was wrong and
+that they can press the button again. Never weaken the checks inside the publish command to make it pass (tests,
+presence checks, production guards): if one of those is what stopped it, explain it in the reply and tell the user.
 
 ## Useful for the user
 
