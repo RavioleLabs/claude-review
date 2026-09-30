@@ -1,0 +1,39 @@
+// Public link through Cloudflare: a free quick tunnel (random *.trycloudflare.com address, no account), or your own
+// named tunnel when .review/tunnel.env holds TUNNEL_TOKEN (and TUNNEL_HOST, the hostname you routed to this proxy).
+import { spawn } from 'node:child_process';
+
+export const INSTALL_HINT = 'cloudflared is not installed — macOS: brew install cloudflared · others: https://developers.cloudflare.com/cloudflare-one/connections/connect-networks/downloads/';
+
+/**
+ * Starts cloudflared. Calls onUrl(url) once the public address is known, onExit(message) if it stops.
+ * The token travels in the environment, never on the command line.
+ */
+export function startTunnel({ store, port, onUrl, onExit }) {
+  const { token, host } = store.tunnel();
+  const args = token ? ['tunnel', '--no-autoupdate', 'run'] : ['tunnel', '--no-autoupdate', '--url', `http://127.0.0.1:${port}`];
+  const env = token ? { ...process.env, TUNNEL_TOKEN: token } : { ...process.env };
+  const child = spawn('cloudflared', args, { env, stdio: ['ignore', 'pipe', 'pipe'] });
+  let announced = false;
+  let tail = '';
+  const scan = (chunk) => {
+    const text = String(chunk);
+    tail = (tail + text).slice(-2000);
+    if (announced) return;
+    const quick = /https:\/\/[a-z0-9-]+\.trycloudflare\.com/.exec(text);
+    if (!token && quick) {
+      announced = true;
+      onUrl?.(quick[0]);
+    } else if (token && /Registered tunnel connection/.test(text)) {
+      announced = true;
+      onUrl?.(host ? `https://${host}` : '(your named tunnel hostname)');
+    }
+  };
+  child.stdout.on('data', scan);
+  child.stderr.on('data', scan);
+  child.on('error', (err) => onExit?.(err.code === 'ENOENT' ? INSTALL_HINT : err.message));
+  child.on('exit', (code, signal) => {
+    if (signal === 'SIGTERM' || signal === 'SIGINT') return;
+    onExit?.(`cloudflared stopped (${code ?? signal}): ${tail.trim().split('\n').pop() ?? ''}`);
+  });
+  return child;
+}

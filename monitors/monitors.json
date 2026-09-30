@@ -1,0 +1,8 @@
+[
+  {
+    "name": "comments",
+    "command": "node \"${CLAUDE_PLUGIN_ROOT}/bin/claude-review\" watch",
+    "description": "New design comments from the review overlay",
+    "when": "on-skill-invoke:live-review"
+  }
+]

@@ -1,0 +1,59 @@
+{
+  "name": "claude-review",
+  "version": "0.1.0",
+  "description": "Live design review for web apps: reviewers tap any spot of your running site — on a computer, a phone, or remotely behind a password — and Claude gets the comment with a screenshot, changes the code live and replies on their screen.",
+  "type": "module",
+  "license": "MIT",
+  "bin": {
+    "claude-review": "bin/claude-review"
+  },
+  "exports": {
+    ".": "./src/index.js",
+    "./package.json": "./package.json"
+  },
+  "files": [
+    "bin",
+    "src",
+    "skills",
+    "monitors",
+    ".claude-plugin",
+    "docs",
+    "README.md",
+    "LICENSE"
+  ],
+  "engines": {
+    "node": ">=20.10"
+  },
+  "keywords": [
+    "claude",
+    "claude-code",
+    "mcp",
+    "design-review",
+    "feedback",
+    "annotation",
+    "live-reload",
+    "vite",
+    "nextjs",
+    "dev-server"
+  ],
+  "peerDependencies": {
+    "playwright": ">=1.40"
+  },
+  "peerDependenciesMeta": {
+    "playwright": {
+      "optional": true
+    }
+  },
+  "devDependencies": {
+    "@vitejs/plugin-react": "^6.1.1",
+    "playwright": "1.58.2",
+    "react": "^19.3.0",
+    "react-dom": "^19.3.0",
+    "vite": "8.3.1"
+  },
+  "scripts": {
+    "demo": "node demo/run.js",
+    "test": "node --test test/*.test.js",
+    "test:e2e": "node test/e2e.mjs"
+  }
+}

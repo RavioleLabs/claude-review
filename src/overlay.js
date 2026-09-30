@@ -1,0 +1,490 @@
+/* claude-review overlay — runs in the reviewed page (injected by the proxy, served at /__review/overlay.js).
+ *
+ * 💬 tab → tap a spot → type → Send. The proxy receives the comment, the page route, the tapped point, the element,
+ * the UI components around it and an exact copy of the DOM, which it renders to a screenshot. Claude's replies show
+ * up as toasts; earlier comments are drawn as numbered markers (amber = open, green = done), hidden with ◉.
+ *
+ * src/bundle.js prepends `const CONFIG = { endpoint, lang, frameName }` and the contents of src/i18n.js.
+ */
+/* global CONFIG, t */
+
+(() => {
+  if (window.__claudeReview) return;
+  window.__claudeReview = true;
+
+  const ENDPOINT = CONFIG.endpoint;
+  const lang = CONFIG.lang && CONFIG.lang !== 'auto' ? CONFIG.lang : (navigator.language || document.documentElement.lang || 'en').slice(0, 2).toLowerCase();
+  const L = t(lang);
+  const KEYS = { reply: 'claude-review:last-reply', author: 'claude-review:author', pins: 'claude-review:pins' };
+  const saved = {
+    get: (k) => {
+      try {
+        return localStorage.getItem(k);
+      } catch {
+        return null;
+      }
+    },
+    set: (k, v) => {
+      try {
+        localStorage.setItem(k, v);
+      } catch {
+        /* private mode */
+      }
+    },
+  };
+
+  const CSS = `
+[data-cr-ui] { box-sizing: border-box; font: 14px/1.35 system-ui, -apple-system, "Segoe UI", sans-serif; letter-spacing: normal; text-transform: none; }
+[data-cr-ui] { --cr-bg: #fff; --cr-ink: #17191c; --cr-muted: #6a6f76; --cr-line: #d7d7d2; --cr-soft: #f3f3f0; --cr-accent: #2458d3; --cr-accent-ink: #fff; }
+@media (prefers-color-scheme: dark) { [data-cr-ui] { --cr-bg: #1d2024; --cr-ink: #eceae6; --cr-muted: #9aa0a6; --cr-line: #353a40; --cr-soft: #25292e; --cr-accent: #8fb3ff; --cr-accent-ink: #0d1422; } }
+.cr-tab { position: fixed; right: 0; z-index: 2147483600; width: 34px; border: 1px solid var(--cr-line); border-right: 0; background: var(--cr-bg);
+  color: var(--cr-ink); box-shadow: 0 6px 20px rgb(0 0 0 / 0.18); cursor: pointer; padding: 0; opacity: 0.85; }
+.cr-fab { top: 42%; height: 48px; border-radius: 10px 0 0 10px; font-size: 18px; }
+.cr-fab[aria-pressed='true'] { background: var(--cr-accent); color: var(--cr-accent-ink); opacity: 1; }
+.cr-eye { top: calc(42% + 54px); height: 38px; border-radius: 10px 0 0 10px; font-size: 14px; }
+.cr-eye[aria-pressed='false'] { opacity: 0.45; }
+.cr-layer { position: fixed; inset: 0; z-index: 2147483590; cursor: crosshair; background: rgb(36 88 211 / 0.05); }
+.cr-hint { position: fixed; top: calc(12px + env(safe-area-inset-top, 0px)); left: 50%; transform: translateX(-50%); padding: 8px 14px; border-radius: 999px;
+  background: var(--cr-ink); color: var(--cr-bg); white-space: nowrap; }
+.cr-spot { position: fixed; z-index: 2147483593; width: 26px; height: 26px; margin: -13px 0 0 -13px; border-radius: 50%; border: 3px solid #ff0078;
+  background: rgb(255 0 120 / 0.3); box-shadow: 0 0 0 3px #fff; pointer-events: none; }
+.cr-box { position: fixed; z-index: 2147483594; width: 290px; padding: 12px; border-radius: 14px; display: grid; gap: 8px; background: var(--cr-bg); color: var(--cr-ink);
+  border: 1px solid var(--cr-line); box-shadow: 0 12px 36px rgb(0 0 0 / 0.3); }
+.cr-box strong { font-size: 13px; }
+.cr-target { font-size: 12px; color: var(--cr-muted); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.cr-box input, .cr-box textarea { width: 100%; padding: 7px 10px; border-radius: 10px; border: 1px solid var(--cr-line); background: var(--cr-soft); color: inherit; font: inherit; }
+.cr-box input { font-size: 13px; min-height: 34px; }
+.cr-box textarea { min-height: 76px; resize: vertical; }
+.cr-row { display: flex; gap: 8px; justify-content: flex-end; }
+.cr-row button, .cr-card button { min-height: 36px; padding: 0 14px; border-radius: 10px; border: 1px solid var(--cr-line); background: var(--cr-bg); color: inherit;
+  font: inherit; font-weight: 600; cursor: pointer; }
+.cr-row button.cr-send { background: var(--cr-accent); color: var(--cr-accent-ink); border-color: transparent; }
+.cr-row button:disabled { opacity: 0.6; }
+.cr-toast { position: fixed; left: 50%; bottom: calc(96px + env(safe-area-inset-bottom, 0px)); transform: translateX(-50%); z-index: 2147483610;
+  max-width: min(92vw, 420px); padding: 10px 14px; border-radius: 12px; background: var(--cr-ink); color: var(--cr-bg); box-shadow: 0 8px 24px rgb(0 0 0 / 0.3); }
+.cr-pins { position: fixed; inset: 0; z-index: 2147483580; pointer-events: none; }
+.cr-pins[hidden] { display: none; }
+.cr-mark { position: absolute; width: 26px; height: 26px; margin: -13px 0 0 -13px; border-radius: 50%; border: 2px solid #fff; padding: 0; cursor: pointer;
+  box-shadow: 0 2px 8px rgb(0 0 0 / 0.35); font: 700 12px/22px system-ui, sans-serif; text-align: center; color: #fff; pointer-events: auto; }
+.cr-mark.open { background: #d97706; }
+.cr-mark.done { background: #15803d; }
+.cr-card { position: fixed; left: 50%; bottom: calc(24px + env(safe-area-inset-bottom, 0px)); transform: translateX(-50%); z-index: 2147483605;
+  width: min(92vw, 360px); padding: 12px 14px; border-radius: 14px; display: grid; gap: 6px; background: var(--cr-bg); color: var(--cr-ink);
+  border: 1px solid var(--cr-line); box-shadow: 0 12px 36px rgb(0 0 0 / 0.3); }
+.cr-card .cr-k { display: flex; justify-content: space-between; gap: 8px; font-size: 11px; font-weight: 600; letter-spacing: 0.06em; text-transform: uppercase; color: var(--cr-muted); }
+.cr-card .cr-k b { padding: 1px 6px; border-radius: 4px; color: #fff; }
+.cr-card .cr-k b.open { background: #d97706; } .cr-card .cr-k b.done { background: #15803d; }
+.cr-card .cr-reply { color: var(--cr-muted); border-top: 1px dashed var(--cr-line); padding-top: 6px; }
+.cr-card button { justify-self: end; min-height: 32px; }
+`;
+
+  function el(tag, className, text) {
+    const node = document.createElement(tag);
+    if (className) node.className = className;
+    node.setAttribute('data-cr-ui', '');
+    if (text !== undefined) node.textContent = text;
+    return node;
+  }
+
+  /** A short CSS path to the element (id and two classes per level, five levels). */
+  function pathOf(target) {
+    const parts = [];
+    for (let node = target; node && node !== document.body && parts.length < 5; node = node.parentElement) {
+      const classes = [...node.classList].filter((c) => !c.startsWith('cr-') && /^[a-zA-Z_-][\w-]*$/.test(c)).slice(0, 2);
+      const id = node.id && /^[a-zA-Z][\w-]*$/.test(node.id) ? `#${node.id}` : '';
+      parts.unshift(`${node.tagName.toLowerCase()}${id}${classes.length ? `.${classes.join('.')}` : ''}`);
+    }
+    return parts.join(' > ');
+  }
+
+  function describe(target) {
+    if (!target) return null;
+    const r = target.getBoundingClientRect();
+    const text = (target.innerText || target.textContent || '').trim().replace(/\s+/g, ' ').slice(0, 100);
+    const info = { tag: target.tagName.toLowerCase(), path: pathOf(target), rect: { x: Math.round(r.x), y: Math.round(r.y), width: Math.round(r.width), height: Math.round(r.height) } };
+    if (target.id) info.id = target.id;
+    if (typeof target.className === 'string' && target.className) info.classes = target.className;
+    for (const [attr, key] of [['role', 'role'], ['aria-label', 'label'], ['data-testid', 'testId'], ['alt', 'alt'], ['href', 'href']]) {
+      const v = target.getAttribute(attr);
+      if (v) info[key] = v;
+    }
+    if (text) info.text = text;
+    return info;
+  }
+
+  /**
+   * Where we are beyond the URL: the screen the app declares with `data-review-screen` (wizard steps, tabs, states
+   * sharing one route) and the dialog open on top (sheet, modal). A comment's marker only shows in the same view.
+   */
+  const visible = (node) => node.getClientRects().length > 0 && getComputedStyle(node).visibility !== 'hidden';
+  function currentView() {
+    const ours = (n) => n.closest('[data-cr-ui]');
+    const screens = [...document.querySelectorAll('[data-review-screen]')].filter((n) => !ours(n) && visible(n));
+    const screen = screens.at(-1)?.getAttribute('data-review-screen') || null;
+    const dialogs = [...document.querySelectorAll('[role="dialog"], [role="alertdialog"], dialog[open]')].filter((n) => !ours(n) && visible(n));
+    const top = dialogs.at(-1);
+    let dialog = null;
+    if (top) {
+      const labelledBy = top.getAttribute('aria-labelledby');
+      dialog = top.getAttribute('aria-label') || (labelledBy && document.getElementById(labelledBy)?.textContent?.trim()) || top.querySelector('h1, h2, h3')?.textContent?.trim() || 'dialog';
+    }
+    return { screen, dialog };
+  }
+  const sameView = (a, b) => (a.screen ?? null) === (b.screen ?? null) && (a.dialog ?? null) === (b.dialog ?? null);
+
+  /** Framework internals that say nothing about where the code lives. */
+  const INTERNAL = new Set(['Route', 'Routes', 'RouteId', 'IsDataRoute', 'RenderedRoute', 'Location', 'Router', 'BrowserRouter', 'Navigation', 'StrictMode',
+    'Provider', 'Suspense', 'Fragment', 'Outlet', 'RouterView', 'RouterLink', 'Transition', 'KeepAlive', 'Teleport', 'BaseTransition', 'App']);
+
+  /** UI components around the element, nearest first: React (development builds) and Vue 3. */
+  function componentsOf(target) {
+    const names = [];
+    const push = (name) => {
+      if (name && /^[A-Z]/.test(name) && !INTERNAL.has(name) && names[names.length - 1] !== name) names.push(name);
+    };
+    if (!target) return names;
+    const fiberKey = Object.keys(target).find((k) => k.startsWith('__reactFiber$'));
+    if (fiberKey) {
+      for (let f = target[fiberKey]; f && names.length < 6; f = f.return) {
+        const ty = f.type;
+        if (ty && (typeof ty === 'function' || typeof ty === 'object')) push(ty.displayName || ty.name || ty.render?.name || ty.type?.name);
+      }
+    }
+    let node = target;
+    while (node && !node.__vueParentComponent) node = node.parentElement;
+    for (let inst = node?.__vueParentComponent; inst && names.length < 6; inst = inst.parent) push(inst.type?.name || inst.type?.__name);
+    return names;
+  }
+
+  /** An exact copy of the page as displayed: field values, scroll positions, the targeted element — without scripts. */
+  function snapshot(target) {
+    const live = document.documentElement;
+    const clone = live.cloneNode(true);
+    const liveAll = live.querySelectorAll('*');
+    const cloneAll = clone.querySelectorAll('*');
+    liveAll.forEach((node, i) => {
+      const copy = cloneAll[i];
+      if (!copy) return;
+      if (node instanceof HTMLInputElement) {
+        if (node.type === 'checkbox' || node.type === 'radio') {
+          if (node.checked) copy.setAttribute('checked', '');
+          else copy.removeAttribute('checked');
+        } else copy.setAttribute('value', node.value);
+      } else if (node instanceof HTMLTextAreaElement) copy.textContent = node.value;
+      else if (node instanceof HTMLSelectElement) {
+        copy.querySelectorAll('option').forEach((o, j) => {
+          if (node.options[j]?.selected) o.setAttribute('selected', '');
+          else o.removeAttribute('selected');
+        });
+      }
+      if (node.scrollTop || node.scrollLeft) copy.setAttribute('data-cr-scroll', `${node.scrollLeft},${node.scrollTop}`);
+      if (node === target) copy.setAttribute('data-cr-target', '');
+    });
+    clone.querySelectorAll('script, [data-cr-ui]').forEach((n) => n.remove());
+    // Relative URLs must resolve as on the original page, not under /__review/.
+    const head = clone.querySelector('head');
+    if (head) {
+      const base = document.createElement('base');
+      base.setAttribute('href', location.pathname + location.search);
+      head.prepend(base);
+    }
+    return `<!doctype html>\n${clone.outerHTML}`;
+  }
+
+  /** Inside the desktop phone frame: tell the frame our route, theme and background colour. */
+  function announceToFrame() {
+    if (window.name !== CONFIG.frameName || window.parent === window) return;
+    let sent = '';
+    const announce = () => {
+      const root = getComputedStyle(document.documentElement);
+      const body = getComputedStyle(document.body);
+      const bg = root.backgroundColor === 'rgba(0, 0, 0, 0)' ? body.backgroundColor : root.backgroundColor;
+      const dark = String(root.colorScheme || '').includes('dark') || /^rgb\((\d+), (\d+), (\d+)/.test(bg) && bg.match(/\d+/g).slice(0, 3).reduce((s, v) => s + Number(v), 0) < 200;
+      const msg = { type: CONFIG.frameName, route: location.pathname + location.search + location.hash, dark, bg };
+      const key = JSON.stringify(msg);
+      if (key === sent) return;
+      sent = key;
+      window.parent.postMessage(msg, location.origin);
+    };
+    announce();
+    setInterval(announce, 400);
+  }
+
+  /**
+   * Vite's HMR socket goes idle between edits and tunnels close idle sockets (≈100 s), which makes Vite reload the
+   * page. When the page runs Vite, send a tiny message on its socket every 25 s.
+   */
+  async function keepViteAlive() {
+    const script = [...document.querySelectorAll('script[type="module"][src]')].find((s) => /\/@vite\/client(\?|$)/.test(s.getAttribute('src')));
+    if (!script) return;
+    try {
+      const { createHotContext } = await import(script.src);
+      const hot = createHotContext('/__review/overlay.js');
+      setInterval(() => hot.send('claude-review:ping', {}), 25_000);
+    } catch {
+      /* not a Vite page after all */
+    }
+  }
+
+  function install() {
+    const style = document.createElement('style');
+    style.setAttribute('data-cr-ui', '');
+    style.textContent = CSS;
+    document.head.append(style);
+
+    const fab = el('button', 'cr-tab cr-fab', '💬');
+    fab.type = 'button';
+    fab.setAttribute('aria-label', L.fab);
+    fab.setAttribute('aria-pressed', 'false');
+    const eye = el('button', 'cr-tab cr-eye', '◉');
+    eye.type = 'button';
+    eye.setAttribute('aria-label', L.pinsToggle);
+    const layer = el('div', 'cr-layer');
+    layer.hidden = true;
+    layer.append(el('div', 'cr-hint', L.hint));
+    const pinsLayer = el('div', 'cr-pins');
+    document.body.append(pinsLayer, fab, eye, layer);
+
+    let spot;
+    let box;
+    let card;
+    let toastNode;
+    let toastTimer;
+
+    const toast = (text, ms = 4000) => {
+      toastNode?.remove();
+      toastNode = el('div', 'cr-toast', text);
+      toastNode.setAttribute('role', 'status');
+      document.body.append(toastNode);
+      clearTimeout(toastTimer);
+      toastTimer = setTimeout(() => toastNode?.remove(), ms);
+    };
+
+    const closeComposer = () => {
+      spot?.remove();
+      box?.remove();
+      spot = undefined;
+      box = undefined;
+    };
+
+    const setMode = (on) => {
+      layer.hidden = !on;
+      fab.setAttribute('aria-pressed', String(on));
+      if (!on) closeComposer();
+    };
+
+    fab.addEventListener('click', () => setMode(layer.hidden));
+    document.addEventListener('keydown', (e) => {
+      if (e.key === 'Escape' && !layer.hidden) setMode(false);
+    });
+
+    layer.addEventListener('click', (e) => {
+      if (box?.contains(e.target)) return;
+      const x = e.clientX;
+      const y = e.clientY;
+      closeComposer();
+      layer.style.pointerEvents = 'none';
+      pinsLayer.style.visibility = 'hidden';
+      const target = document.elementFromPoint(x, y);
+      pinsLayer.style.visibility = '';
+      layer.style.pointerEvents = '';
+      const info = describe(target);
+
+      spot = el('div', 'cr-spot');
+      spot.style.left = `${x}px`;
+      spot.style.top = `${y}px`;
+
+      box = el('div', 'cr-box');
+      box.style.left = `${Math.min(Math.max(8, x - 145), Math.max(8, window.innerWidth - 298))}px`;
+      if (y < window.innerHeight / 2) box.style.top = `${y + 20}px`;
+      else box.style.bottom = `${window.innerHeight - y + 20}px`;
+      const label = info?.label || info?.text;
+      const author = el('input');
+      author.placeholder = L.author;
+      author.autocomplete = 'off';
+      author.value = saved.get(KEYS.author) ?? '';
+      const textarea = el('textarea');
+      textarea.placeholder = L.placeholder;
+      textarea.rows = 3;
+      const cancel = el('button', '', L.cancel);
+      cancel.type = 'button';
+      const send = el('button', 'cr-send', L.send);
+      send.type = 'button';
+      const row = el('div', 'cr-row');
+      row.append(cancel, send);
+      box.append(el('strong', '', L.forClaude), el('div', 'cr-target', info ? `${info.tag}${label ? ` “${label.slice(0, 40)}”` : ''}` : L.thePage), author, textarea, row);
+      layer.append(spot, box);
+      textarea.focus();
+
+      cancel.addEventListener('click', () => setMode(false));
+      textarea.addEventListener('keydown', (ev) => {
+        if (ev.key === 'Enter' && (ev.metaKey || ev.ctrlKey)) send.click();
+      });
+      send.addEventListener('click', async () => {
+        const comment = textarea.value.trim();
+        if (!comment) return textarea.focus();
+        send.disabled = true;
+        send.textContent = L.sending;
+        const who = author.value.trim().slice(0, 40);
+        saved.set(KEYS.author, who);
+        const view = currentView();
+        const payload = {
+          comment,
+          author: who || null,
+          screen: view.screen,
+          dialog: view.dialog,
+          route: location.pathname + location.search,
+          title: document.title,
+          viewport: { width: window.innerWidth, height: window.innerHeight, dpr: window.devicePixelRatio, touch: matchMedia('(pointer: coarse)').matches },
+          colorScheme: matchMedia('(prefers-color-scheme: dark)').matches ? 'dark' : 'light',
+          theme: document.documentElement.dataset.theme ?? null,
+          scroll: { x: Math.round(window.scrollX), y: Math.round(window.scrollY) },
+          click: { x: Math.round(x), y: Math.round(y) },
+          target: info,
+          components: componentsOf(target),
+          userAgent: navigator.userAgent,
+          html: snapshot(target),
+        };
+        try {
+          const res = await fetch(ENDPOINT, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(payload) });
+          if (!res.ok) throw new Error(`HTTP ${res.status}`);
+          const { id } = await res.json();
+          setMode(false);
+          toast(L.sent(id));
+          void loadPins(true);
+        } catch {
+          send.disabled = false;
+          send.textContent = L.send;
+          toast(L.failed, 6000);
+        }
+      });
+    });
+
+    // ── Markers of earlier comments on this page ──
+    let pins = [];
+    let pinsKey = '';
+    const setPinsVisible = (on) => {
+      pinsLayer.hidden = !on;
+      eye.setAttribute('aria-pressed', String(on));
+      saved.set(KEYS.pins, on ? '1' : '0');
+      if (!on) card?.remove();
+    };
+    eye.addEventListener('click', () => setPinsVisible(Boolean(pinsLayer.hidden)));
+    setPinsVisible(saved.get(KEYS.pins) !== '0');
+
+    const locate = (p) => {
+      // The commented element if it is still there (current position), otherwise the tapped point in the page.
+      if (p.target?.path && p.target?.rect) {
+        try {
+          const node = document.querySelector(p.target.path);
+          if (node) {
+            const r = node.getBoundingClientRect();
+            const dx = Math.min(Math.max(p.click.x - p.target.rect.x, 0), r.width);
+            const dy = Math.min(Math.max(p.click.y - p.target.rect.y, 0), r.height);
+            return { x: r.left + dx, y: r.top + dy };
+          }
+        } catch {
+          /* selector no longer valid */
+        }
+      }
+      return { x: p.click.x + (p.scroll?.x ?? 0) - window.scrollX, y: p.click.y + (p.scroll?.y ?? 0) - window.scrollY };
+    };
+
+    const showCard = (p) => {
+      card?.remove();
+      card = el('div', 'cr-card');
+      const head = el('div', 'cr-k');
+      head.append(el('span', '', `${L.comment(p.id)}${p.author ? ` · ${p.author}` : ''}`), el('b', p.status, p.status === 'done' ? L.done : L.todo));
+      card.append(head, el('div', '', p.comment));
+      for (const r of p.replies) card.append(el('div', 'cr-reply', `${L.claude} : ${r.text}`));
+      const close = el('button', '', L.close);
+      close.type = 'button';
+      close.addEventListener('click', () => card?.remove());
+      card.append(close);
+      document.body.append(card);
+    };
+
+    const drawPins = () => {
+      pinsLayer.replaceChildren();
+      const view = currentView();
+      for (const p of pins.filter((pin) => sameView(pin, view))) {
+        const { x, y } = locate(p);
+        if (x < -20 || y < -20 || x > window.innerWidth + 20 || y > window.innerHeight + 20) continue;
+        const mark = el('button', `cr-mark ${p.status}`, String(p.id));
+        mark.type = 'button';
+        mark.title = p.comment;
+        mark.style.left = `${x}px`;
+        mark.style.top = `${y}px`;
+        mark.addEventListener('click', (e) => {
+          e.stopPropagation();
+          showCard(p);
+        });
+        pinsLayer.append(mark);
+      }
+    };
+
+    async function loadPins(force = false) {
+      try {
+        const res = await fetch(`${ENDPOINT}/pins?route=${encodeURIComponent(location.pathname)}`, { cache: 'no-store' });
+        if (!res.ok) return;
+        const data = await res.json();
+        const key = JSON.stringify(data.pins.map((p) => [p.id, p.status]));
+        if (force || key !== pinsKey) {
+          pinsKey = key;
+          pins = data.pins;
+          drawPins();
+        }
+      } catch {
+        /* proxy restarting */
+      }
+    }
+
+    let frame = 0;
+    const redraw = () => {
+      if (frame) return;
+      frame = requestAnimationFrame(() => {
+        frame = 0;
+        drawPins();
+      });
+    };
+    addEventListener('scroll', redraw, { capture: true, passive: true });
+    addEventListener('resize', redraw);
+    let route = location.pathname;
+    setInterval(() => {
+      if (location.pathname !== route) {
+        route = location.pathname;
+        card?.remove();
+        void loadPins(true);
+      } else if (pins.length) drawPins();
+    }, 1000);
+    void loadPins();
+    setInterval(() => void loadPins(), 4000);
+
+    // ── Claude's replies ──
+    let last = Number(saved.get(KEYS.reply) ?? '-1');
+    const poll = async () => {
+      try {
+        const res = await fetch(`${ENDPOINT}/replies?after=${last}`, { cache: 'no-store' });
+        if (!res.ok) return;
+        const { replies } = await res.json();
+        const silent = last < 0; // first visit: catch up without replaying old replies
+        for (const r of replies) {
+          if (!silent) toast(L.reply(r.to, r.text), 10_000);
+          last = Math.max(last, r.n);
+        }
+        if (last < 0) last = 0;
+        saved.set(KEYS.reply, String(last));
+        if (replies.length) void loadPins(true);
+      } catch {
+        /* proxy restarting */
+      }
+    };
+    void poll();
+    setInterval(() => void poll(), 3000);
+  }
+
+  announceToFrame();
+  void keepViteAlive();
+  if (document.body) install();
+  else addEventListener('DOMContentLoaded', install, { once: true });
+})();
