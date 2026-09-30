@@ -123,7 +123,8 @@ command you configured, from the project folder — nothing typed in the page re
 - the last line the command prints is shown live on the reviewer's screen, so print short progress lines
   (`Tests: 1224 passed`, `Waiting: 1 visitor on the site`, `Live: version 1a2b3c4d`);
 - exit code 0 means it worked, anything else means it failed;
-- **Stop** sends SIGTERM to the command and everything it started (SIGKILL 15 s later);
+- **Stop** sends SIGTERM to the command's process group and lets it decide (a deploy script may finish an upload it
+  started rather than leave production half-done); pressing it again sends SIGKILL;
 - the full output goes to `.review/publish/<n>.log`, the state to `.review/publish/<n>.json`, a line to the change log;
 - a failure is filed as a comment from “claude-review” with the end of the log: Claude gets it like any other comment,
   fixes what broke and answers on the reviewer's screen;

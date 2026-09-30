@@ -6,7 +6,6 @@ import { spawn } from 'node:child_process';
 import { appendFileSync, existsSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { join, relative } from 'node:path';
 
-const KILL_AFTER_MS = 15_000;
 const TAIL_LINES = 20;
 // Colours and cursor moves (npm, wrangler, test runners) have nothing to do in a status line.
 const ANSI = /\x1b\[[0-9;?]*[ -/]*[@-~]|\x1b\][^\x07]*\x07/g;
@@ -57,7 +56,8 @@ export function createPublisher(store, { command, label = null, cwd = process.cw
   }
 
   function finish(status, exitCode, tail) {
-    current = { ...current, status, exitCode, endedAt: new Date().toISOString() };
+    const { stopping: _s, ...rest } = current;
+    current = { ...rest, status, exitCode, endedAt: new Date().toISOString() };
     save(current);
     child = null;
     const line = current.line ? `: ${current.line}` : '';
@@ -134,20 +134,22 @@ export function createPublisher(store, { command, label = null, cwd = process.cw
     return current;
   }
 
+  /**
+   * First call: SIGTERM to the command's process group, and the command decides — a deploy script may finish the
+   * upload it started rather than leave production half-done. Second call while it is still stopping: SIGKILL.
+   */
   function cancel() {
     if (!child) return false;
+    const signal = stopping ? 'SIGKILL' : 'SIGTERM';
     stopping = true;
-    const running = child;
-    const kill = (signal) => {
-      try {
-        if (process.platform === 'win32') running.kill(signal);
-        else process.kill(-running.pid, signal);
-      } catch {
-        /* already gone */
-      }
-    };
-    kill('SIGTERM');
-    setTimeout(() => child === running && kill('SIGKILL'), KILL_AFTER_MS).unref();
+    current = { ...current, stopping: true };
+    save(current);
+    try {
+      if (process.platform === 'win32') child.kill(signal);
+      else process.kill(-child.pid, signal);
+    } catch {
+      /* already gone */
+    }
     return true;
   }
 
