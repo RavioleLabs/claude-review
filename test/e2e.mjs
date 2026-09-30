@@ -94,6 +94,11 @@ try {
   run(process.execPath, [BIN, 'reply', '1', 'Title enlarged', '--dir', dir]);
   await page.locator('.cr-toast', { hasText: 'Claude, comment #1: Title enlarged' }).waitFor({ timeout: 10_000 });
   await page.locator('.cr-mark.done', { hasText: '1' }).waitFor({ timeout: 10_000 });
+  // The marker sits on the button that was tapped, not on the first of the identical product cards.
+  const mark = await page.locator('.cr-mark', { hasText: '1' }).boundingBox();
+  const cortado = await page.getByRole('button', { name: 'Add Cortado' }).boundingBox();
+  const [mx, my] = [mark.x + mark.width / 2, mark.y + mark.height / 2];
+  assert.ok(mx >= cortado.x - 1 && mx <= cortado.x + cortado.width + 1 && my >= cortado.y - 1 && my <= cortado.y + cortado.height + 1, `marker on “Add Cortado” (marker at ${mx},${my})`);
   await page.locator('.cr-mark.done').click();
   await page.locator('.cr-card', { hasText: 'Title enlarged' }).waitFor();
   await page.getByRole('button', { name: 'Show or hide comment markers' }).click();
