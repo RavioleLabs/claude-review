@@ -94,15 +94,32 @@
     return node;
   }
 
-  /** A short CSS path to the element (id and two classes per level, five levels). */
+  const unique = (selector) => {
+    try {
+      return document.querySelectorAll(selector).length === 1;
+    } catch {
+      return false;
+    }
+  };
+
+  /**
+   * A CSS path that finds this element and no other: id and two classes per level, `:nth-of-type` among siblings of
+   * the same tag (cards, list items and table rows look alike), from the nearest ancestor with a unique id, or five
+   * levels, or more while it is still ambiguous. Markers are drawn on the element this path finds.
+   */
   function pathOf(target) {
     const parts = [];
-    for (let node = target; node && node !== document.body && parts.length < 5; node = node.parentElement) {
+    for (let node = target; node && node !== document.body && node !== document.documentElement; node = node.parentElement) {
       const classes = [...node.classList].filter((c) => !c.startsWith('cr-') && /^[a-zA-Z_-][\w-]*$/.test(c)).slice(0, 2);
       const id = node.id && /^[a-zA-Z][\w-]*$/.test(node.id) ? `#${node.id}` : '';
-      parts.unshift(`${node.tagName.toLowerCase()}${id}${classes.length ? `.${classes.join('.')}` : ''}`);
+      let part = `${node.tagName.toLowerCase()}${id}${classes.length ? `.${classes.join('.')}` : ''}`;
+      const alike = node.parentElement ? [...node.parentElement.children].filter((c) => c.tagName === node.tagName) : [];
+      if (!id && alike.length > 1) part += `:nth-of-type(${alike.indexOf(node) + 1})`;
+      parts.unshift(part);
+      const path = parts.join(' > ');
+      if ((id || parts.length >= 5) && unique(path)) return path;
     }
-    return parts.join(' > ');
+    return `body > ${parts.join(' > ')}`;
   }
 
   function describe(target) {
@@ -415,7 +432,9 @@
       // The commented element if it is still there (current position), otherwise the tapped point in the page.
       if (p.target?.path && p.target?.rect) {
         try {
-          const node = document.querySelector(p.target.path);
+          // Only an unambiguous path: comments made before paths were unique fall back to the tapped point.
+          const found = document.querySelectorAll(p.target.path);
+          const node = found.length === 1 ? found[0] : null;
           if (node) {
             const r = node.getBoundingClientRect();
             const dx = Math.min(Math.max(p.click.x - p.target.rect.x, 0), r.width);
