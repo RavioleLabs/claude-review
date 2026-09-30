@@ -83,6 +83,29 @@ test('one publish at a time; stopping kills the whole process group', async () =
   assert.equal(publisher.cancel(), false, 'nothing left to stop');
 });
 
+test('a command may finish what it started after Stop; a second Stop forces it', async () => {
+  const { root, store } = project();
+  const finished = [];
+  const publisher = createPublisher(store, {
+    command: `trap 'echo "Upload started: finishing it"' TERM; echo "Uploading"; while true; do sleep 0.1; done`,
+    label: 'Publish',
+    cwd: root,
+    onFinish: (s) => finished.push(s),
+  });
+  publisher.start({ by: 'a' });
+  await until(() => publisher.state().line === 'Uploading');
+  publisher.cancel();
+  await until(() => publisher.state().line === 'Upload started: finishing it');
+  assert.equal(publisher.state().status, 'running');
+  assert.equal(publisher.state().stopping, true);
+  await new Promise((r) => setTimeout(r, 300));
+  assert.equal(finished.length, 0, 'no automatic kill');
+  publisher.cancel();
+  const stopped = await until(() => finished[0]);
+  assert.equal(stopped.status, 'cancelled');
+  assert.equal(stopped.stopping, undefined);
+});
+
 test('a publish left running by a previous proxy is marked interrupted', () => {
   const { store } = project();
   mkdirSync(store.paths.publish, { recursive: true });

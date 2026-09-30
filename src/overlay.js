@@ -525,11 +525,12 @@
         publishCard.append(el('div', 'cr-reply', `#${s.id} · ${s.by ?? ''} · ${at}`));
       }
       if (!running()) publishCard.append(el('div', 'cr-reply', L.publishLead));
+      else if (s.stopping) publishCard.append(el('div', 'cr-reply', L.publishStopping));
       const row = el('div', 'cr-row');
       const close = el('button', '', L.close);
       close.type = 'button';
       close.addEventListener('click', closePublishCard);
-      const action = el('button', 'cr-send', running() ? L.publishStop : L.publishStart);
+      const action = el('button', 'cr-send', running() ? (s.stopping ? L.publishForce : L.publishStop) : L.publishStart);
       action.type = 'button';
       action.addEventListener('click', async () => {
         action.disabled = true;
