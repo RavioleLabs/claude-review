@@ -1,0 +1,12 @@
+{
+  "name": "claude-review",
+  "owner": { "name": "claude-review contributors" },
+  "description": "Live design review for web apps, straight into Claude Code.",
+  "plugins": [
+    {
+      "name": "claude-review",
+      "source": "./",
+      "description": "Tap anywhere on your running app, comment, and watch Claude apply the change live."
+    }
+  ]
+}

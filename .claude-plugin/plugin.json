@@ -1,0 +1,16 @@
+{
+  "name": "claude-review",
+  "displayName": "Claude Review",
+  "version": "0.1.0",
+  "description": "Live design review: people tap any spot of your running app (computer, phone, or remotely behind a password) and comment; Claude gets it with a screenshot, changes the code live and replies on their screen.",
+  "author": { "name": "claude-review contributors" },
+  "license": "MIT",
+  "keywords": ["design-review", "feedback", "ui", "live-preview", "mcp"],
+  "mcpServers": {
+    "claude-review": {
+      "command": "node",
+      "args": ["${CLAUDE_PLUGIN_ROOT}/bin/claude-review", "mcp"],
+      "env": { "CLAUDE_REVIEW_PROJECT": "${CLAUDE_PROJECT_DIR}" }
+    }
+  }
+}
