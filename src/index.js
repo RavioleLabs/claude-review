@@ -1,4 +1,4 @@
-// Programmatic API — most people only need the `claude-review` command.
+// Programmatic API: most people only need the `claude-review` command.
 export { createStore, formatLogLine, normalizeRoute } from './store.js';
 export { startProxy, injectOverlay } from './proxy.js';
 export { createReviewRoutes } from './routes.js';

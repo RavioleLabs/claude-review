@@ -1,8 +1,28 @@
 // Public link through Cloudflare: a free quick tunnel (random *.trycloudflare.com address, no account), or your own
 // named tunnel when .review/tunnel.env holds TUNNEL_TOKEN (and TUNNEL_HOST, the hostname you routed to this proxy).
 import { spawn } from 'node:child_process';
+import { appendFileSync, mkdirSync, renameSync, statSync } from 'node:fs';
+import { join } from 'node:path';
 
-export const INSTALL_HINT = 'cloudflared is not installed — macOS: brew install cloudflared · others: https://developers.cloudflare.com/cloudflare-one/connections/connect-networks/downloads/';
+const LOG_BYTES = 1024 * 1024;
+
+/** cloudflared's messages go to .review/tunnel.log (rotated at 1 MB): reconnections stay readable after an incident. */
+function keep(store, text) {
+  try {
+    mkdirSync(store.root, { recursive: true });
+    const file = join(store.root, 'tunnel.log');
+    try {
+      if (statSync(file).size > LOG_BYTES) renameSync(file, `${file}.1`);
+    } catch {
+      // no log yet
+    }
+    appendFileSync(file, text);
+  } catch {
+    // a log must never stop the tunnel
+  }
+}
+
+export const INSTALL_HINT = 'cloudflared is not installed. macOS: brew install cloudflared · others: https://developers.cloudflare.com/cloudflare-one/connections/connect-networks/downloads/';
 
 /**
  * Starts cloudflared. Calls onUrl(url) once the public address is known, onExit(message) if it stops.
@@ -19,6 +39,7 @@ export function startTunnel({ store, port, onUrl, onExit }) {
   let tail = '';
   const scan = (chunk) => {
     const text = String(chunk);
+    keep(store, text);
     tail = (tail + text).slice(-2000);
     if (announced) return;
     const quick = /https:\/\/[a-z0-9-]+\.trycloudflare\.com/.exec(text);

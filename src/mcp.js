@@ -1,4 +1,4 @@
-// MCP server (stdio, JSON-RPC 2.0, newline-delimited) — no dependencies, so the Claude Code plugin works as soon as
+// MCP server (stdio, JSON-RPC 2.0, newline-delimited), with no dependencies, so the Claude Code plugin works as soon as
 // it is installed. Gives Claude the review comments (with their screenshot as an image), lets it reply and log changes.
 //   node src/mcp.js            (or: claude-review mcp)
 // Review directory: $CLAUDE_REVIEW_DIR, else discovered from $CLAUDE_REVIEW_PROJECT or the working directory.
@@ -10,10 +10,11 @@ import { createStore } from './store.js';
 const VERSION = JSON.parse(readFileSync(new URL('../package.json', import.meta.url), 'utf8')).version;
 
 const INSTRUCTIONS = `Live design review. People look at the running app through the claude-review proxy, tap a spot, type a comment and
-send it. For each open comment: call get_comment (read it and look at the screenshot — the pink ring is where they
+send it. For each open comment: call get_comment (read it and look at the screenshot: the pink ring is where they
 tapped, the dashed outline the element), change the code (the page updates live), then call reply with one short sentence
 in the reviewer's language saying what changed. Use add_note for changes made without a comment. wait_for_comment blocks
-until the next comment arrives.`;
+until the next comment arrives. A reviewer can cancel an open comment (status cancelled, a CANCELLED line in inbox.log):
+leave it alone, and undo what you already changed for it if it isn't finished.`;
 
 const TOOLS = [
   {
@@ -23,7 +24,7 @@ const TOOLS = [
     inputSchema: {
       type: 'object',
       properties: {
-        status: { type: 'string', enum: ['open', 'done', 'all'], default: 'open' },
+        status: { type: 'string', enum: ['open', 'done', 'cancelled', 'all'], default: 'open' },
         route: { type: 'string', description: 'Only comments made on this page path, e.g. /settings' },
         limit: { type: 'integer', minimum: 1, maximum: 500, default: 50 },
       },
@@ -34,7 +35,7 @@ const TOOLS = [
   {
     name: 'get_comment',
     title: 'Read a comment',
-    description: 'One comment in full: text, page, tapped element (tag, text, CSS path), UI components, viewport, replies — and the screenshot of what the reviewer saw.',
+    description: 'One comment in full: text, page, tapped element (tag, text, CSS path), UI components, viewport, replies, and the screenshot of what the reviewer saw.',
     inputSchema: { type: 'object', properties: { id: { type: 'integer', minimum: 1 } }, required: ['id'], additionalProperties: false },
     annotations: { readOnlyHint: true },
   },
@@ -91,7 +92,7 @@ function publishLine(s) {
   if (last === undefined) return '';
   try {
     const run = JSON.parse(readFileSync(join(s.paths.publish, `${last}.json`), 'utf8'));
-    return `Last publish: #${run.id} ${run.status}${run.line ? ` — ${run.line}` : ''} (log: ${join(s.paths.publish, `${run.id}.log`)})`;
+    return `Last publish: #${run.id} ${run.status}${run.line ? `: ${run.line}` : ''} (log: ${join(s.paths.publish, `${run.id}.log`)})`;
   } catch {
     return '';
   }
@@ -100,7 +101,7 @@ function publishLine(s) {
 function summary(c) {
   const label = c.target?.label ?? c.target?.text;
   const where = c.target ? ` on ${c.target.tag}${label ? ` “${String(label).slice(0, 50)}”` : ''}` : '';
-  return `#${c.id} [${c.status}]${c.author ? ` ${c.author}` : ''} ${c.route ?? '/'}${where} — “${String(c.comment).replace(/\s+/g, ' ').slice(0, 160)}”`;
+  return `#${c.id} [${c.status}]${c.author ? ` ${c.author}` : ''} ${c.route ?? '/'}${where}: “${String(c.comment).replace(/\s+/g, ' ').slice(0, 160)}”`;
 }
 
 function details(s, id) {
@@ -109,21 +110,22 @@ function details(s, id) {
   const t = c.target ?? {};
   const v = c.viewport ?? {};
   const lines = [
-    `Comment #${c.id} — ${c.status}`,
+    `Comment #${c.id} (${c.status})`,
+    c.status === 'cancelled' ? `Cancelled by ${c.cancelled?.by || 'the reviewer'}${c.cancelled?.at ? ` at ${fmtTime(c.cancelled.at)}` : ''}: leave it alone (no change, no reply).` : '',
     `From: ${c.author || 'anonymous'} · ${fmtTime(c.receivedAt)} · page ${c.route ?? '/'}${c.title ? ` (“${c.title}”)` : ''}`,
     `Comment: ${c.comment}`,
     c.screen || c.dialog ? `View: ${[c.screen ? `screen “${c.screen}”` : '', c.dialog ? `dialog “${c.dialog}” open` : ''].filter(Boolean).join(', ')}` : '',
-    c.target ? `Element: <${t.tag}>${t.label ? ` aria-label “${t.label}”` : ''}${t.testId ? ` data-testid “${t.testId}”` : ''}${t.text ? ` text “${t.text}”` : ''}` : 'Element: (none — the page itself)',
+    c.target ? `Element: <${t.tag}>${t.label ? ` aria-label “${t.label}”` : ''}${t.testId ? ` data-testid “${t.testId}”` : ''}${t.text ? ` text “${t.text}”` : ''}` : 'Element: (none: the page itself)',
     t.path ? `CSS path: ${t.path}` : '',
     t.classes ? `Classes: ${t.classes}` : '',
     c.components?.length ? `Components (nearest first): ${c.components.join(' ‹ ')}` : '',
-    `Viewport: ${v.width ?? '?'}×${v.height ?? '?'} @${v.dpr ?? 1}x${v.touch ? ', touch' : ''}, ${c.colorScheme ?? 'light'} scheme${c.theme ? `, app theme “${c.theme}”` : ''}; tapped at (${c.click?.x}, ${c.click?.y}), page scrolled to (${c.scroll?.x ?? 0}, ${c.scroll?.y ?? 0})`,
+    `Viewport: ${v.width ?? '?'}×${v.height ?? '?'} @${v.dpr ?? 1}x${v.touch ? ', touch' : ''}, ${c.colorScheme ?? 'light'} scheme${c.reducedMotion ? ', reduced motion' : ''}${c.theme ? `, app theme “${c.theme}”` : ''}; tapped at (${c.click?.x}, ${c.click?.y}), page scrolled to (${c.scroll?.x ?? 0}, ${c.scroll?.y ?? 0})`,
     c.replies.length ? `Replies:\n${c.replies.map((r) => `  - ${fmtTime(r.at)} ${r.text}`).join('\n')}` : 'Replies: none yet',
     `Files: ${relative(process.cwd(), s.snapshotPath(c.id))} (DOM snapshot)${existsSync(s.screenshotPath(c.id)) ? `, ${relative(process.cwd(), s.screenshotPath(c.id))}` : ''}`,
   ].filter(Boolean);
   const content = [text(lines.join('\n'))];
   if (existsSync(s.screenshotPath(c.id))) content.push({ type: 'image', data: readFileSync(s.screenshotPath(c.id)).toString('base64'), mimeType: 'image/png' });
-  else content.push(text('(No screenshot: the proxy needs Playwright — npm i -D playwright && npx playwright install chromium.)'));
+  else content.push(text('(No screenshot: the proxy needs Playwright: npm i -D playwright && npx playwright install chromium.)'));
   return { content };
 }
 
@@ -170,7 +172,7 @@ async function callTool(name, args, requestId) {
       const all = s.comments({ status: args.status ?? 'open', ...(args.route ? { route: args.route } : {}) });
       const shown = all.slice(-(args.limit ?? 50));
       if (!shown.length) {
-        const hint = existsSync(s.root) ? '' : ` No review directory yet at ${s.root} — start the proxy with \`npx claude-review start\` in the project.`;
+        const hint = existsSync(s.root) ? '' : ` No review directory yet at ${s.root}. Start the proxy with \`npx claude-review start\` in the project.`;
         return { content: [text(`No ${args.status ?? 'open'} comments.${hint}`)] };
       }
       return { content: [text(shown.map(summary).join('\n'))] };
@@ -179,6 +181,7 @@ async function callTool(name, args, requestId) {
       return details(s, args.id);
     case 'reply': {
       if (!s.getComment(args.id)) return { content: [text(`No comment #${args.id}.`)], isError: true };
+      if (s.cancelled(args.id)) return { content: [text(`Comment #${args.id} was cancelled by the reviewer: leave it alone (no change, no reply).`)], isError: true };
       const r = s.addReply(args.id, String(args.text).trim());
       return { content: [text(`Reply #${r.n} sent to comment #${args.id}; the reviewer sees it within a few seconds.`)] };
     }

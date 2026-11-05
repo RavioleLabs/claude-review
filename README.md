@@ -1,6 +1,6 @@
 # claude-review
 
-**Live design review for web apps, straight into Claude.** Open your running app on a computer or a phone — or
+**Live design review for web apps, straight into Claude.** Open your running app on a computer or a phone, or
 send a password-protected link to a colleague or a client. They tap any spot, type a comment, send. Claude gets it
 with a screenshot, the element and the UI component, changes the code, and the page updates on their screen
 together with Claude's reply.
@@ -10,7 +10,7 @@ npx claude-review start
 ```
 
 That's it: it finds your dev server, puts the review layer in front of it, and prints the addresses and the
-password. Your project is not modified — no plugin to add, no code to import. Works with any dev server that serves
+password. Your project is not modified: no plugin to add, no code to import. Works with any dev server that serves
 HTML: Vite, Next.js, Astro, SvelteKit, Nuxt, Remix, Rails, Django, a static server…
 
 ```
@@ -50,9 +50,9 @@ Then just ask: *“start a review”* or *“watch the review”*. Claude starts
 link and the password, and from then on handles each comment as it arrives: reads it, looks at the screenshot,
 edits the code, replies on the reviewer's screen. The plugin brings:
 
-- a **skill** (`live-review`) — the workflow;
+- a **skill** (`live-review`): the workflow;
 - an **MCP server** (`list_comments`, `get_comment` with the screenshot as an image, `reply`, `add_note`,
-  `wait_for_comment`, `review_status`) — zero dependencies, runs as soon as the plugin is installed;
+  `wait_for_comment`, `review_status`), with zero dependencies, runs as soon as the plugin is installed;
 - a **monitor** that notifies Claude of each new comment while the review runs;
 - the `claude-review` command on Claude's PATH.
 
@@ -61,14 +61,18 @@ Other MCP clients (Cursor, Claude Desktop…): `npx claude-review mcp` is a stan
 ## For reviewers
 
 - **💬** (right edge): tap it, tap the spot, type, *Send*. `Cmd/Ctrl + Enter` sends, `Esc` cancels. Your first name
-  is remembered on the device (optional).
+  is remembered on the device (optional). Tapping elsewhere moves the box with what you typed, and a comment being
+  written survives a page reload.
 - **Numbered markers** show earlier comments on the page: amber = open, green = done. Tap one to read it and
-  Claude's answer. **◉** hides them. A marker only shows on the view it was made on: same URL, same open dialog,
-  and same `data-review-screen` — add that attribute to steps, tabs or states that share one URL
+  Claude's answer, with the page *before* the change (and *after*, once it's in). An open comment can be withdrawn
+  there (*Cancel this request*): Claude leaves it alone. **◉** hides them. A marker only shows on the view it was made on: same URL, same open dialog,
+  and same `data-review-screen`: add that attribute to steps, tabs or states that share one URL
   (`<main data-review-screen="step-2">`).
 - **Replies** pop up at the bottom of the screen a few seconds after Claude answers.
 - On a computer, `<address>/__phone/` shows the site inside a phone frame (`start --phone` makes it the default).
-- `<address>/__review/journal` lists every comment with its screenshot, every reply and every change note.
+  On a phone or a tablet, the same address opens the site itself.
+- `<address>/__review/journal` lists every comment with its *before* and *after* pictures, every reply and every change
+  note. The *after* picture is taken by the first reviewer who looks at the same view within an hour of Claude's answer.
 - **🚀** (only when the project has a publish command): starts it, shows its progress, can stop it.
 
 ## Commands
@@ -118,7 +122,7 @@ trigger a reload.
 ### Publish button
 
 With `publish`, a 🚀 tab shows up for everyone allowed in (this computer and the signed-in devices). It runs the
-command you configured, from the project folder — nothing typed in the page reaches it — one run at a time:
+command you configured, from the project folder (nothing typed in the page reaches it), one run at a time:
 
 - the last line the command prints is shown live on the reviewer's screen, so print short progress lines
   (`Tests: 1224 passed`, `Waiting: 1 visitor on the site`, `Live: version 1a2b3c4d`);
@@ -150,11 +154,11 @@ install chromium`, or globally). Without it, comments still arrive with an exact
 
 Everything goes through files in `.review/` (git-ignored automatically): one JSON + DOM snapshot + PNG per comment,
 `replies.jsonl`, `journal.jsonl`. The proxy, the CLI, the MCP server and the monitor only share these files, so each
-can run on its own — the format is documented in [docs/protocol.md](docs/protocol.md).
+can run on its own: the format is documented in [docs/protocol.md](docs/protocol.md).
 
 ## Security
 
-- **This computer never needs the password; every other device does** — local network and public link alike. The
+- **This computer never needs the password; every other device does**: local network and public link alike. The
   password is generated on first start (three words and two digits) and stored in `.review/gate.env`.
 - **One wrong password locks the address out for an hour** (`--attempts` to allow more); `claude-review unlock` lifts
   it. Lockouts are kept in `.review/lockouts.json`, so restarting doesn't reset them. Addresses relayed by the tunnel

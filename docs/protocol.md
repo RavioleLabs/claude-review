@@ -1,6 +1,6 @@
 # The `.review/` protocol
 
-All parts of claude-review — the proxy, the CLI, the MCP server, the monitor — talk only through files in one
+All parts of claude-review (the proxy, the CLI, the MCP server, the monitor) talk only through files in one
 directory, `.review/` by default. Any other tool can read or write them the same way.
 
 | Path | Written by | Content |
@@ -8,6 +8,8 @@ directory, `.review/` by default. Any other tool can read or write them the same
 | `inbox/<n>.json` | proxy | One comment (below). `n` starts at 1 and grows; files are created exclusively, so concurrent writers never share a number |
 | `inbox/<n>.html` | proxy | Exact copy of the page when the comment was sent: field values, `data-cr-scroll="x,y"` on scrolled elements, `data-cr-target` on the tapped element, no scripts, a `<base>` pointing to the original route |
 | `inbox/<n>.png` | proxy (Playwright) | Screenshot of that copy at the reviewer's viewport: pink ring at the tapped point, dashed outline around the element |
+| `inbox/<n>.cancelled` | proxy | `{"at": "<ISO date>", "by": "Ana"}`: the reviewer withdrew this open comment. Its status is `cancelled` and a `#<n> [<author>]  CANCELLED by <who>: do not handle it  “<comment>”` line is added to `inbox.log`: leave it alone (no change, no reply; the CLI and MCP `reply` refuse) |
+| `inbox/<n>.after.json`, `.after.html`, `.after.png` | proxy | The page once Claude's change was in: sent by the first reviewer who shows the same view within an hour of the first reply. `{ "at", "viewport", "scroll", "click", "colorScheme" }`, DOM copy, screenshot (the ring marks the commented element). The journal shows it as *After* |
 | `inbox.log` | proxy | One line per comment, appended **after** its screenshot is ready: `#<n> [<author>]  <route> on <tag> “<text>” (<Comp> ‹ <Parent>)  “<comment>” + <n>.png  → <path to json>` |
 | `replies.jsonl` | Claude (MCP / CLI) | `{"n": 1, "to": <comment n>, "text": "…", "at": "<ISO date>"}` per line; `n` grows. A comment with a reply is *done* |
 | `journal.jsonl` | Claude (MCP / CLI) | `{"at": "<ISO date>", "text": "…"}` per line: changes made without a comment |
@@ -34,6 +36,7 @@ directory, `.review/` by default. Any other tool can read or write them the same
   "title": "My app",
   "viewport": { "width": 390, "height": 844, "dpr": 3, "touch": true },
   "colorScheme": "dark",
+  "reducedMotion": true,
   "theme": null,
   "scroll": { "x": 0, "y": 0 },
   "click": { "x": 196, "y": 214 },
@@ -70,10 +73,12 @@ that share one URL), `dialog` the accessible name of the dialog open on top (`ro
 | `GET /__review/replies?after=<n>` | Replies newer than `n` |
 | `GET /__review/live` | `{ "reload": <generation or null>, "publish": { "label", "state" } or null }`, polled by the overlay |
 | `POST /__review/publish`, `POST /__review/publish/cancel` | Start or stop the publish command. Need the `X-Claude-Review: 1` header and a same-origin request; `409` while a run is going, `404` without a publish command |
-| `GET /__review/pins?route=<path>` | Comments of a page with status and replies (the markers) |
-| `GET /__review/comments?status=open\|done` | All comments |
-| `GET /__review/<n>.html`, `/__review/<n>.png` | DOM copy, screenshot |
+| `POST /__review/cancel` | `{ "id": n, "by": "Ana" }`: withdraw an open comment. Needs the `X-Claude-Review: 1` header and a same-origin request; `409` once Claude has answered |
+| `POST /__review/after` | `{ "id": n, "html", "viewport", "scroll", "click", "colorScheme" }`: the *after* copy of an answered comment, kept once; `409` before the answer or more than an hour after it |
+| `GET /__review/pins?route=<path>` | Comments of a page with status (`open`, `done`, `cancelled`), replies, `answeredAt` and `after` (the markers) |
+| `GET /__review/comments?status=open\|done\|cancelled` | All comments |
+| `GET /__review/<n>.html`, `/__review/<n>.png`, `/__review/<n>.after.png` | DOM copy, screenshot, *after* screenshot |
 | `GET /__review/journal` | Change log page |
 | `GET /__review/overlay.js` | The overlay script (injected into every page) |
-| `GET /__phone/<route>` | The site inside a phone frame |
+| `GET /__phone/<route>` | The site inside a phone frame; phones and tablets are sent to `<route>` itself (`302`) |
 | `POST /__gate`, `GET /__gate/logout` | Password form, sign-out |

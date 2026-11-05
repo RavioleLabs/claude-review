@@ -1,4 +1,4 @@
-/* claude-review overlay — runs in the reviewed page (injected by the proxy, served at /__review/overlay.js).
+/* claude-review overlay: runs in the reviewed page (injected by the proxy, served at /__review/overlay.js).
  *
  * 💬 tab → tap a spot → type → Send. The proxy receives the comment, the page route, the tapped point, the element,
  * the UI components around it and an exact copy of the DOM, which it renders to a screenshot. Claude's replies show
@@ -39,6 +39,10 @@
   const CSS = `
 [data-cr-ui] { box-sizing: border-box; font: 14px/1.35 system-ui, -apple-system, "Segoe UI", sans-serif; letter-spacing: normal; text-transform: none; }
 [data-cr-ui] { --cr-bg: #fff; --cr-ink: #17191c; --cr-muted: #6a6f76; --cr-line: #d7d7d2; --cr-soft: #f3f3f0; --cr-accent: #2458d3; --cr-accent-ink: #fff; }
+[data-cr-tools-stowed] [data-cr-ui]:not(.cr-restore) { display: none !important; }
+.cr-restore { position: static; display: block; width: 100%; min-height: 44px; margin: 0; padding: 10px 16px; border: 1px solid var(--cr-line); border-radius: 0; background: var(--cr-bg); color: var(--cr-ink); cursor: pointer; }
+.cr-restore[hidden] { display: none !important; }
+.cr-box[hidden], .cr-spot[hidden] { display: none !important; }
 @media (prefers-color-scheme: dark) { [data-cr-ui] { --cr-bg: #1d2024; --cr-ink: #eceae6; --cr-muted: #9aa0a6; --cr-line: #353a40; --cr-soft: #25292e; --cr-accent: #8fb3ff; --cr-accent-ink: #0d1422; } }
 .cr-tab { position: fixed; right: 0; z-index: 2147483600; width: 34px; border: 1px solid var(--cr-line); border-right: 0; background: var(--cr-bg);
   color: var(--cr-ink); box-shadow: 0 6px 20px rgb(0 0 0 / 0.18); cursor: pointer; padding: 0; opacity: 0.85; }
@@ -48,6 +52,9 @@
 .cr-eye[aria-pressed='false'] { opacity: 0.45; }
 .cr-pub { top: calc(42% + 98px); height: 38px; border-radius: 10px 0 0 10px; font-size: 15px; }
 .cr-pub.running { background: #d97706; opacity: 1; animation: cr-pulse 1.4s ease-in-out infinite; }
+.cr-board { top: calc(42% + 98px); height: 38px; border-radius: 10px 0 0 10px; font-size: 16px; display: grid; place-items: center; text-decoration: none; }
+.cr-board.after-pub { top: calc(42% + 142px); }
+.cr-stow { z-index: 2147483620; width: auto; min-width: 76px; height: 44px; padding: 0 10px; border-radius: 10px 0 0 10px; }
 @keyframes cr-pulse { 50% { opacity: 0.55; } }
 .cr-layer { position: fixed; inset: 0; z-index: 2147483590; cursor: crosshair; background: rgb(36 88 211 / 0.05); }
 .cr-hint { position: fixed; top: calc(12px + env(safe-area-inset-top, 0px)); left: 50%; transform: translateX(-50%); padding: 8px 14px; border-radius: 999px;
@@ -84,6 +91,12 @@
 .cr-card .cr-line { font: 13px/1.4 ui-monospace, "SF Mono", Menlo, monospace; overflow-wrap: anywhere; }
 .cr-card .cr-reply { color: var(--cr-muted); border-top: 1px dashed var(--cr-line); padding-top: 6px; }
 .cr-card button { justify-self: end; min-height: 32px; }
+.cr-card .cr-actions { display: flex; flex-wrap: wrap; gap: 8px; justify-content: flex-end; }
+.cr-card .cr-shots { display: flex; gap: 8px; }
+.cr-card .cr-shot { display: grid; gap: 3px; width: 96px; color: var(--cr-muted); font-size: 11px; font-weight: 600; text-decoration: none; }
+.cr-card .cr-shot img { display: block; width: 100%; max-height: 150px; object-fit: cover; object-position: top; border-radius: 8px; border: 1px solid var(--cr-line); }
+.cr-card button.cr-withdraw { color: #c2410c; border-color: currentColor; }
+@media (prefers-color-scheme: dark) { .cr-card button.cr-withdraw { color: #fb923c; } }
 `;
 
   function el(tag, className, text) {
@@ -181,7 +194,7 @@
     return names;
   }
 
-  /** An exact copy of the page as displayed: field values, scroll positions, the targeted element — without scripts. */
+  /** An exact copy of the page as displayed: field values, scroll positions, the targeted element, without scripts. */
   function snapshot(target) {
     const live = document.documentElement;
     const clone = live.cloneNode(true);
@@ -251,7 +264,20 @@
     }
   }
 
+  const DRAFT_KEY = 'claude-review:draft';
+  const TOOLS_KEY = 'claude-review:tools-stowed';
+  function forgetDraft() {
+    try {
+      sessionStorage.removeItem(DRAFT_KEY);
+    } catch {
+      /* private mode */
+    }
+  }
+
   function install() {
+    let toolsStowed = false;
+    try { toolsStowed = sessionStorage.getItem(TOOLS_KEY) === '1'; } catch { /* private mode */ }
+    document.documentElement.toggleAttribute('data-cr-tools-stowed', toolsStowed);
     const style = document.createElement('style');
     style.setAttribute('data-cr-ui', '');
     style.textContent = CSS;
@@ -268,13 +294,25 @@
     layer.hidden = true;
     layer.append(el('div', 'cr-hint', L.hint));
     const pinsLayer = el('div', 'cr-pins');
-    document.body.append(pinsLayer, fab, eye, layer);
+    const stow = el('button', 'cr-tab cr-stow', L.stow);
+    stow.type = 'button';
+    stow.setAttribute('aria-label', L.stowTools);
+    stow.style.top = `calc(42% + ${98 + (CONFIG.publish ? 44 : 0) + (CONFIG.board ? 44 : 0)}px)`;
+    const restore = el('button', 'cr-restore', L.restoreTools);
+    restore.type = 'button';
+    restore.hidden = !toolsStowed;
+    document.body.prepend(restore);
+    document.body.append(pinsLayer, fab, eye, layer, stow);
 
     let spot;
     let box;
+    let composerHref;
     let card;
     let toastNode;
     let toastTimer;
+    let toastRemaining = 0;
+    let toastUntil = 0;
+    let lastToolFocus;
     let reloadPending = false;
     let publishCard = null;
     const closePublishCard = () => {
@@ -306,13 +344,19 @@
       /* nothing saved */
     }
 
+    const resumeToast = () => {
+      if (!toastNode?.isConnected || toolsStowed) return;
+      toastUntil = Date.now() + toastRemaining;
+      toastTimer = setTimeout(() => toastNode?.remove(), toastRemaining);
+    };
     const toast = (text, ms = 4000) => {
       toastNode?.remove();
       toastNode = el('div', 'cr-toast', text);
       toastNode.setAttribute('role', 'status');
       document.body.append(toastNode);
       clearTimeout(toastTimer);
-      toastTimer = setTimeout(() => toastNode?.remove(), ms);
+      toastRemaining = ms;
+      resumeToast();
     };
 
     const closeComposer = () => {
@@ -320,25 +364,85 @@
       box?.remove();
       spot = undefined;
       box = undefined;
+      composerHref = undefined;
       if (reloadPending) reloadNow();
     };
 
     const setMode = (on) => {
       layer.hidden = !on;
       fab.setAttribute('aria-pressed', String(on));
-      if (!on) closeComposer();
+      if (!on && (!box || composerHref === here())) {
+        forgetDraft();
+        closeComposer();
+      }
     };
+
+    const syncComposerRoute = () => {
+      if (!box) return;
+      const sameRoute = composerHref === here();
+      box.hidden = !sameRoute;
+      spot.hidden = !sameRoute;
+      layer.hidden = !sameRoute;
+      fab.setAttribute('aria-pressed', String(sameRoute));
+    };
+
+    // This only changes visibility: closing comment mode would discard the draft.
+    const setToolsStowed = (on) => {
+      if (on === toolsStowed) return;
+      if (on) {
+        clearTimeout(toastTimer);
+        if (toastNode?.isConnected) toastRemaining = Math.max(0, toastUntil - Date.now());
+      }
+      toolsStowed = on;
+      try { sessionStorage.setItem(TOOLS_KEY, on ? '1' : '0'); } catch { /* private mode */ }
+      document.documentElement.toggleAttribute('data-cr-tools-stowed', on);
+      restore.hidden = !on;
+      if (on) restore.focus({ preventScroll: true });
+      else {
+        if (!box) restoreDraft();
+        syncComposerRoute();
+        resumeToast();
+        const textarea = box?.querySelector('textarea');
+        const focus = lastToolFocus?.isConnected && visible(lastToolFocus) ? lastToolFocus : textarea && visible(textarea) ? textarea : fab;
+        focus.focus({ preventScroll: true });
+      }
+    };
+    document.addEventListener('focusin', (e) => {
+      if (!toolsStowed && e.target !== stow && e.target !== restore && e.target.closest('[data-cr-ui]')) lastToolFocus = e.target;
+    });
+    stow.addEventListener('click', () => setToolsStowed(true));
+    restore.addEventListener('click', () => setToolsStowed(false));
 
     fab.addEventListener('click', () => setMode(layer.hidden));
     document.addEventListener('keydown', (e) => {
-      if (e.key === 'Escape' && !layer.hidden) setMode(false);
+      if (e.key === 'Escape' && !toolsStowed && !layer.hidden) setMode(false);
     });
 
-    layer.addEventListener('click', (e) => {
-      if (box?.contains(e.target)) return;
-      const x = e.clientX;
-      const y = e.clientY;
+    // Comment being written: kept in the tab (sessionStorage), so a page reload (hot reload that falls back to a full
+    // one, a restart of the dev server, a tunnel hiccup) never loses it.
+    const draft = {
+      save: (d) => {
+        if (!d) return forgetDraft();
+        try {
+          sessionStorage.setItem(DRAFT_KEY, JSON.stringify(d));
+        } catch {
+          /* private mode */
+        }
+      },
+      read: () => {
+        try {
+          const d = JSON.parse(sessionStorage.getItem(DRAFT_KEY) ?? 'null');
+          return d && typeof d.comment === 'string' && d.href === here() ? d : null;
+        } catch {
+          return null;
+        }
+      },
+    };
+
+    /** Opens the comment box at a point of the screen. `text` pre-fills it (restored draft, or a box moved elsewhere). */
+    function openComposer(x, y, { text = '', restored = false } = {}) {
       closeComposer();
+      composerHref = here();
       layer.style.pointerEvents = 'none';
       pinsLayer.style.visibility = 'hidden';
       const target = document.elementFromPoint(x, y);
@@ -362,15 +466,20 @@
       const textarea = el('textarea');
       textarea.placeholder = L.placeholder;
       textarea.rows = 3;
+      textarea.value = text;
       const cancel = el('button', '', L.cancel);
       cancel.type = 'button';
       const send = el('button', 'cr-send', L.send);
       send.type = 'button';
       const row = el('div', 'cr-row');
       row.append(cancel, send);
-      box.append(el('strong', '', L.forClaude), el('div', 'cr-target', info ? `${info.tag}${label ? ` “${label.slice(0, 40)}”` : ''}` : L.thePage), author, textarea, row);
+      box.append(el('strong', '', restored ? `${L.forClaude} · ${L.draftBack}` : L.forClaude), el('div', 'cr-target', info ? `${info.tag}${label ? ` “${label.slice(0, 40)}”` : ''}` : L.thePage), author, textarea, row);
       layer.append(spot, box);
       textarea.focus();
+      textarea.setSelectionRange(textarea.value.length, textarea.value.length);
+      const keep = () => draft.save(textarea.value.trim() ? { href: here(), x, y, comment: textarea.value } : null);
+      keep();
+      textarea.addEventListener('input', keep);
 
       cancel.addEventListener('click', () => setMode(false));
       textarea.addEventListener('keydown', (ev) => {
@@ -393,6 +502,7 @@
           title: document.title,
           viewport: { width: window.innerWidth, height: window.innerHeight, dpr: window.devicePixelRatio, touch: matchMedia('(pointer: coarse)').matches },
           colorScheme: matchMedia('(prefers-color-scheme: dark)').matches ? 'dark' : 'light',
+          reducedMotion: matchMedia('(prefers-reduced-motion: reduce)').matches,
           theme: document.documentElement.dataset.theme ?? null,
           scroll: { x: Math.round(window.scrollX), y: Math.round(window.scrollY) },
           click: { x: Math.round(x), y: Math.round(y) },
@@ -414,7 +524,23 @@
           toast(L.failed, 6000);
         }
       });
+    }
+
+    layer.addEventListener('click', (e) => {
+      if (box?.contains(e.target)) return;
+      // Moving a box on this page keeps its text; an explicit new pick on another route starts a new draft.
+      openComposer(e.clientX, e.clientY, { text: composerHref === here() ? box?.querySelector('textarea')?.value ?? '' : '' });
     });
+
+    function restoreDraft() {
+      const pending = draft.read();
+      if (pending) {
+        setMode(true);
+        openComposer(pending.x, pending.y, { text: pending.comment, restored: true });
+      }
+    }
+    // Restore only once the normal-flow reminder is removed: the target keeps its original coordinates.
+    if (!toolsStowed) restoreDraft();
 
     // ── Markers of earlier comments on this page ──
     let pins = [];
@@ -455,18 +581,68 @@
       const head = el('div', 'cr-k');
       head.append(el('span', '', `${L.comment(p.id)}${p.author ? ` · ${p.author}` : ''}`), el('b', p.status, p.status === 'done' ? L.done : L.todo));
       card.append(head, el('div', '', p.comment));
+      // The page when the comment was sent (and, once Claude's change is in, the same view after it).
+      const shots = el('div', 'cr-shots');
+      for (const [label, src] of [[L.before, `${ENDPOINT}/${p.id}.png`], ...(p.after ? [[L.after, `${ENDPOINT}/${p.id}.after.png`]] : [])]) {
+        const fig = el('a', 'cr-shot');
+        fig.href = src;
+        fig.target = '_blank';
+        const img = el('img');
+        img.src = `${src}?v=${p.status}`;
+        img.alt = '';
+        img.addEventListener('error', () => fig.remove());
+        fig.append(el('span', '', label), img);
+        shots.append(fig);
+      }
+      card.append(shots);
       for (const r of p.replies) card.append(el('div', 'cr-reply', `${L.claude} : ${r.text}`));
+      const actions = el('div', 'cr-actions');
+      // Changed one's mind: an open comment can be withdrawn (two taps, so never by accident). Claude leaves it alone.
+      if (p.status === 'open') {
+        const withdraw = el('button', 'cr-withdraw', L.withdraw);
+        withdraw.type = 'button';
+        let armed = null;
+        withdraw.addEventListener('click', async () => {
+          if (!armed) {
+            withdraw.textContent = L.withdrawConfirm;
+            armed = setTimeout(() => {
+              armed = null;
+              withdraw.textContent = L.withdraw;
+            }, 4000);
+            return;
+          }
+          clearTimeout(armed);
+          withdraw.disabled = true;
+          try {
+            const res = await fetch(`${ENDPOINT}/cancel`, {
+              method: 'POST',
+              headers: { 'Content-Type': 'application/json', 'X-Claude-Review': '1' },
+              body: JSON.stringify({ id: p.id, by: saved.get(KEYS.author) || null }),
+            });
+            if (res.status === 409) toast(L.withdrawTooLate(p.id));
+            else if (!res.ok) throw new Error(`HTTP ${res.status}`);
+            else toast(L.withdrawn(p.id));
+            card?.remove();
+            void loadPins(true);
+          } catch {
+            withdraw.disabled = false;
+            toast(L.withdrawFailed, 6000);
+          }
+        });
+        actions.append(withdraw);
+      }
       const close = el('button', '', L.close);
       close.type = 'button';
       close.addEventListener('click', () => card?.remove());
-      card.append(close);
+      actions.append(close);
+      card.append(actions);
       document.body.append(card);
     };
 
     const drawPins = () => {
       pinsLayer.replaceChildren();
       const view = currentView();
-      for (const p of pins.filter((pin) => sameView(pin, view))) {
+      for (const p of pins.filter((pin) => pin.status !== 'cancelled' && sameView(pin, view))) {
         const { x, y } = locate(p);
         if (x < -20 || y < -20 || x > window.innerWidth + 20 || y > window.innerHeight + 20) continue;
         const mark = el('button', `cr-mark ${p.status}`, String(p.id));
@@ -487,14 +663,49 @@
         const res = await fetch(`${ENDPOINT}/pins?route=${encodeURIComponent(location.pathname)}`, { cache: 'no-store' });
         if (!res.ok) return;
         const data = await res.json();
-        const key = JSON.stringify(data.pins.map((p) => [p.id, p.status]));
+        const key = JSON.stringify(data.pins.map((p) => [p.id, p.status, p.after]));
         if (force || key !== pinsKey) {
           pinsKey = key;
           pins = data.pins;
           drawPins();
         }
+        captureAfters();
       } catch {
         /* proxy restarting */
+      }
+    }
+
+    // « After » pictures for the change log: once Claude has answered a comment, the first reviewer who looks at the same
+    // view sends a copy of the page, while the change is fresh (the proxy takes it up to an hour after the reply).
+    const AFTER_WINDOW_MS = 60 * 60 * 1000;
+    const afterSent = new Set();
+    function captureAfters() {
+      const view = currentView();
+      for (const p of pins) {
+        if (p.status !== 'done' || p.after || afterSent.has(p.id) || !p.answeredAt || Date.now() - Date.parse(p.answeredAt) > AFTER_WINDOW_MS) continue;
+        if (!sameView(p, view) || !layer.hidden) continue;
+        afterSent.add(p.id);
+        // Leave the hot update a moment to land.
+        setTimeout(() => {
+          if (!sameView(p, currentView()) || location.pathname !== route) return afterSent.delete(p.id);
+          let node = null;
+          try {
+            const found = p.target?.path ? document.querySelectorAll(p.target.path) : [];
+            node = found.length === 1 ? found[0] : null;
+          } catch {
+            /* selector no longer valid */
+          }
+          const at = locate(p);
+          const body = {
+            id: p.id,
+            html: snapshot(node),
+            viewport: { width: window.innerWidth, height: window.innerHeight, dpr: window.devicePixelRatio, touch: matchMedia('(pointer: coarse)').matches },
+            colorScheme: matchMedia('(prefers-color-scheme: dark)').matches ? 'dark' : 'light',
+            scroll: { x: Math.round(window.scrollX), y: Math.round(window.scrollY) },
+            click: { x: Math.round(at.x), y: Math.round(at.y) },
+          };
+          fetch(`${ENDPOINT}/after`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) }).catch(() => afterSent.delete(p.id));
+        }, 2500);
       }
     }
 
@@ -510,6 +721,7 @@
     addEventListener('resize', redraw);
     let route = location.pathname;
     setInterval(() => {
+      if (box && box.hidden === (composerHref === here())) syncComposerRoute();
       if (location.pathname !== route) {
         route = location.pathname;
         card?.remove();
@@ -529,6 +741,17 @@
       publishTab.setAttribute('aria-label', publishLabel);
       publishTab.title = publishLabel;
       document.body.append(publishTab);
+    }
+
+    // ── Screens board (every screen and its texts on one canvas) ──
+    if (CONFIG.board) {
+      const boardTab = el('a', `cr-tab cr-board${CONFIG.publish ? ' after-pub' : ''}`, '▦');
+      boardTab.href = `${ENDPOINT}/board`;
+      boardTab.target = '_blank';
+      boardTab.rel = 'noopener';
+      boardTab.setAttribute('aria-label', L.boardTab);
+      boardTab.title = L.boardTab;
+      document.body.append(boardTab);
     }
     const running = () => publishState?.status === 'running';
 

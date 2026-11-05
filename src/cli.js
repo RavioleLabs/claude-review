@@ -3,6 +3,7 @@ import { appendFileSync, existsSync, readFileSync } from 'node:fs';
 import net from 'node:net';
 import os from 'node:os';
 import { basename, join, relative, resolve } from 'node:path';
+import { shareBoard, unshareBoard } from './board.js';
 import { readConfig, startOptions } from './config.js';
 import { resolveReviewDir } from './discover.js';
 import { generatePassword, LOCKOUT_MS, setPassword } from './gate.js';
@@ -15,7 +16,7 @@ import { watch } from './watch.js';
 const VERSION = JSON.parse(readFileSync(new URL('../package.json', import.meta.url), 'utf8')).version;
 const DEV_PORTS = [5173, 5174, 3000, 3001, 4321, 4200, 8080, 8000, 8081, 5500, 1234];
 
-const HELP = `claude-review ${VERSION} — live design review of your running app, straight into Claude.
+const HELP = `claude-review ${VERSION}: live design review of your running app, straight into Claude.
 
   claude-review start               Review your running dev server (detected automatically)
   claude-review start --public      …and share it with a password-protected public link
@@ -30,11 +31,13 @@ Other commands
   devices             Devices signed in with the password
   devices remove <n>  Sign one out and free its spot
   unlock              Lift the lockouts after wrong passwords
+  board share [<min>] Open a temporary public link to the board's pictures (default 15 min), for a whiteboard import
+  board unshare       Close it now
   status              Review directory, addresses, password, devices, counts
   mcp                 Run the MCP server (stdio)
 
-start options (also settable in .review/config.json — the command line wins)
-  --port <n>          Dev server port (default: detected — ${DEV_PORTS.slice(0, 6).join(', ')}…)
+start options (also settable in .review/config.json; the command line wins)
+  --port <n>          Dev server port (default: detected among ${DEV_PORTS.slice(0, 6).join(', ')}…)
   --target <url>      Dev server URL instead of --port (e.g. https://localhost:8443)
   --listen <n>        Port of the review address (default 5180)
   --public            Also open a public link (Cloudflare quick tunnel, or your named tunnel)
@@ -169,6 +172,8 @@ async function start(flags) {
     publish: options.publish,
     onComment: (c) => console.log(`  ↳ ${formatLogLine(c)}`),
     onPublish: (s) => console.log(`  ↳ ${options.publish.label || 'Publish'} #${s.id} ${s.status}${s.line ? `: ${s.line}` : ''}`),
+    board: options.board,
+    onBoard: (s) => console.log(`  ↳ Board ${s.status}${s.status === 'done' ? '' : s.line ? `: ${s.line}` : ''}`),
   });
 
   const local = `http://localhost:${port}`;
@@ -185,8 +190,9 @@ async function start(flags) {
   console.log(`${pad('Devices')}${options.devices ? `${signedIn}/${options.devices}` : signedIn} signed in   (claude-review devices)`);
   console.log(`${pad('Change log')}${local}/__review/journal`);
   if (options.reload) console.log(`${pad('Reload')}pages reload when project files change`);
+  if (options.board) console.log(`${pad('Board')}${local}/__review/board   (runs: ${options.board.command})`);
   if (options.publish) console.log(`${pad('Publish button')}${options.publish.label ? `“${options.publish.label}” ` : ''}runs: ${options.publish.command}`);
-  console.log(`\n  Comments land in ${relative(process.cwd(), store.root) || '.review'}/ — in Claude Code: “watch the review” (claude-review plugin), or run: claude-review watch\n`);
+  console.log(`\n  Comments land in ${relative(process.cwd(), store.root) || '.review'}/. In Claude Code: “watch the review” (claude-review plugin), or run: claude-review watch\n`);
 
   let tunnel = null;
   if (options.public) {
@@ -212,7 +218,7 @@ async function start(flags) {
   process.on('SIGTERM', stop);
 }
 
-const day = (iso) => (iso ? new Date(iso).toLocaleString('en-GB', { day: '2-digit', month: 'short', hour: '2-digit', minute: '2-digit' }) : '—');
+const day = (iso) => (iso ? new Date(iso).toLocaleString('en-GB', { day: '2-digit', month: 'short', hour: '2-digit', minute: '2-digit' }) : '-');
 
 export async function main(argv) {
   const { flags, args } = parseArgs(argv);
@@ -244,6 +250,7 @@ export async function main(argv) {
       const text = words.join(' ').trim();
       if (!/^\d+$/.test(id ?? '') || !text) return fail('usage: claude-review reply <id> <text>');
       if (!store.getComment(id)) return fail(`No comment #${id}.`);
+      if (store.cancelled(id)) return fail(`Comment #${id} was cancelled by the reviewer: leave it alone, no reply.`);
       const r = store.addReply(id, text);
       return console.log(`Reply #${r.n} sent to comment #${id}.`);
     }
@@ -253,11 +260,24 @@ export async function main(argv) {
       store.addNote(text);
       return console.log('Added to the change log.');
     }
+    case 'board': {
+      const [action, minutes] = rest;
+      if (action === 'share') {
+        const { path, expiresAt } = shareBoard(store, { minutes: Number(minutes) || 15 });
+        const { publicUrl, proxy } = store.readServerInfo() ?? {};
+        return console.log(JSON.stringify({ base: `${publicUrl ?? proxy ?? ''}${path}`, expiresAt }));
+      }
+      if (action === 'unshare') {
+        unshareBoard(store);
+        return console.log('Share link closed.');
+      }
+      return fail('usage: claude-review board share [minutes] | board unshare');
+    }
     case 'password': {
       const [value] = rest;
       if (!value) {
         const { password } = store.gate();
-        return console.log(password || 'No password yet — `claude-review start` creates one.');
+        return console.log(password || 'No password yet: `claude-review start` creates one.');
       }
       const next = value === 'new' ? generatePassword() : value;
       if (next.length < 8) return fail('Use at least 8 characters.');

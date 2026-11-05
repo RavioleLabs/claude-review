@@ -17,6 +17,7 @@ const TYPES = {
   attempts: 'number',
   devices: 'number',
   publish: 'object|string',
+  board: 'object|string',
 };
 
 /** The parsed config file, `{}` when there is none. Throws a readable error for a broken one. */
@@ -35,6 +36,7 @@ export function readConfig(store) {
     if (!TYPES[key].split('|').includes(typeof value) || value === null) throw new Error(`${file}: “${key}” should be a ${TYPES[key].replace('|', ' or ')}`);
   }
   if (typeof config.publish === 'object' && typeof config.publish.command !== 'string') throw new Error(`${file}: “publish” needs a “command”`);
+  if (typeof config.board === 'object' && typeof config.board.command !== 'string') throw new Error(`${file}: “board” needs a “command”`);
   return config;
 }
 
@@ -44,6 +46,7 @@ export function startOptions(flags, config) {
   const url = (port) => (port ? `http://localhost:${port}` : undefined);
   const publish = typeof config.publish === 'string' ? { command: config.publish } : config.publish;
   const command = first(typeof flags.publish === 'string' ? flags.publish : undefined, publish?.command);
+  const board = typeof config.board === 'string' ? { command: config.board } : config.board;
   return {
     target: first(flags.target, url(flags.port), config.target, url(config.port)) ?? null,
     listen: Number(first(flags.listen, config.listen, 5180)),
@@ -56,5 +59,6 @@ export function startOptions(flags, config) {
     attempts: Number(first(flags.attempts, config.attempts, DEFAULT_ATTEMPTS)),
     devices: Number(first(flags.devices, config.devices, DEFAULT_DEVICES)),
     publish: command ? { command, label: publish?.label ?? null } : null,
+    board: board?.command ? { command: board.command, watch: board.watch ?? true } : null,
   };
 }

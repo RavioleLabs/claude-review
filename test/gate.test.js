@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import { after, before, test } from 'node:test';
-import { deviceLabel, setPassword } from '../src/gate.js';
+import http from 'node:http';
+import { deviceLabel, loopbackHost, setPassword } from '../src/gate.js';
 import { startProxy } from '../src/proxy.js';
 import { createStore } from '../src/store.js';
 import { request, startUpstream, tempDir } from './helpers.js';
@@ -89,6 +90,35 @@ test('this computer never needs the password and never takes a spot', async () =
   const { store, base } = await review({ devices: 1 });
   assert.equal((await request(`${base}/`, { headers: { accept: 'text/html' } })).status, 200);
   assert.equal(store.devices().length, 0);
+});
+
+/** A raw request with any Host header (fetch does not let a test choose it). */
+function withHost(base, host, { method = 'GET', headers = {}, body } = {}) {
+  const { port } = new URL(base);
+  return new Promise((resolve, reject) => {
+    const req = http.request({ host: '127.0.0.1', port, path: method === 'POST' ? '/__review/' : '/', method, headers: { host, ...headers } }, (res) => {
+      res.resume();
+      res.on('end', () => resolve(res.statusCode));
+    });
+    req.on('error', reject);
+    req.end(body);
+  });
+}
+
+test('a page that points its own domain at 127.0.0.1 (DNS rebinding) still needs the password', async () => {
+  const { store, base } = await review();
+  const port = new URL(base).port;
+  assert.equal(await withHost(base, `localhost:${port}`, { headers: { accept: 'text/html' } }), 200);
+  assert.equal(await withHost(base, `127.0.0.1:${port}`, { headers: { accept: 'text/html' } }), 200);
+  assert.equal(await withHost(base, `evil.example:${port}`, { headers: { accept: 'text/html' } }), 401);
+  const comment = JSON.stringify({ comment: 'rewrite the login page' });
+  assert.equal(await withHost(base, `evil.example:${port}`, { method: 'POST', headers: { origin: `http://evil.example:${port}`, 'content-type': 'text/plain' }, body: comment }), 401);
+  assert.equal(store.comments().length, 0);
+});
+
+test('loopback host names', () => {
+  for (const ok of ['localhost:5180', 'LOCALHOST', 'app.localhost:5180', '127.0.0.1:5180', '[::1]:5180']) assert.equal(loopbackHost(ok), true, ok);
+  for (const no of ['evil.example:5180', '127.0.0.1.evil.example', 'localhost.evil.example', '192.168.1.10:5180', '', undefined]) assert.equal(loopbackHost(no), false, String(no));
 });
 
 test('devices: 0 means no limit', async () => {

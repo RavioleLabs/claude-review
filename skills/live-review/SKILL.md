@@ -14,7 +14,7 @@ to make this work.
 
 1. Make sure the project's dev server runs (start it in the background if needed, with its usual command).
 2. Start the review in the background, from the app's directory:
-   `claude-review start` — add `--public` if someone outside this Wi-Fi must see it, `--phone` to show the site in a
+   `claude-review start`; add `--public` if someone outside this Wi-Fi must see it, `--phone` to show the site in a
    phone frame on computers. (If `claude-review` isn't on PATH: `node "${CLAUDE_PLUGIN_ROOT}/bin/claude-review" start`,
    or `npx claude-review start`.)
 3. Read its output and give the user, in their language: the address for their phone (and the public link if any)
@@ -23,7 +23,7 @@ to make this work.
    (`claude-review devices`, `devices remove <n>` frees a spot). Settings may already be in `.review/config.json`:
    then plain `claude-review start` is enough.
 4. Screenshots need Playwright in the project or globally (`npm i -D playwright && npx playwright install chromium`).
-   Without it, comments still arrive — with the DOM copy but no image. Offer to install it once; don't insist.
+   Without it, comments still arrive, with the DOM copy but no image. Offer to install it once; don't insist.
 
 ## 2. Listen
 
@@ -34,7 +34,7 @@ in a loop. Keep listening until the user says to stop.
 ## 3. For each comment
 
 1. `get_comment(id)` (MCP tool of this plugin): read the text, look at the screenshot, note the route, the element
-   (text, aria-label, test id, CSS path) and the component names — they tell you which file to open.
+   (text, aria-label, test id, CSS path) and the component names: they tell you which file to open.
 2. Make the smallest change that does what was asked, in the project's own style and design system. Several
    comments on the same thing: handle them together.
 3. Don't restart the dev server: it reloads the page by itself (with `reload` on, the proxy reloads the page once the
@@ -43,8 +43,10 @@ in a loop. Keep listening until the user says to stop.
    on their screen and the comment's marker turns green.
 5. If a comment is unclear or asks for something risky (deleting data, security), reply with the question instead
    of guessing.
+6. A reviewer can withdraw an open comment: a `CANCELLED` line arrives, its status becomes `cancelled`. Leave it alone
+   (no reply: `reply` refuses); if you had already started on it, undo that part.
 
-Be quick and quiet: no long explanations in the chat for each comment — the reply is the answer. Tell the user in
+Be quick and quiet: no long explanations in the chat for each comment: the reply is the answer. Tell the user in
 the chat only about what needs their decision. Changes you make without a comment: `add_note(text)`, so the change
 log stays complete.
 
@@ -58,8 +60,8 @@ presence checks, production guards): if one of those is what stopped it, explain
 
 ## Useful for the user
 
-- Change log with every comment, screenshot and reply: `<address>/__review/journal`
-- On a computer, the site in a phone frame: `<address>/__phone/`
+- Change log with every comment (before and after pictures) and reply: `<address>/__review/journal`
+- On a computer, the site in a phone frame: `<address>/__phone/` (on a phone, the same link opens the site itself)
 - Markers of earlier comments: shown on each page (amber = open, green = done), hidden with the ◉ tab.
 - New password: `claude-review password new` (signs everyone out).
 - `claude-review status` shows the addresses and counts; `claude-review list` the open comments.
@@ -75,7 +77,7 @@ presence checks, production guards): if one of those is what stopped it, explain
 ## Troubleshooting
 
 - Page without styles right after a restart: reload once. Old styles: the proxy sends `no-store`; a service worker
-  registered by the app in development can still serve old files — unregister it in the browser.
+  registered by the app in development can still serve old files: unregister it in the browser.
 - "Your dev server isn't answering": start it, or `claude-review start --port <n>`.
 - No public link: install cloudflared (`brew install cloudflared` on macOS).
 - A named Cloudflare tunnel instead of the random address: put `TUNNEL_TOKEN=…` and `TUNNEL_HOST=review.example.com`

@@ -1,4 +1,4 @@
-// Prints one line per new review comment — for Claude Code plugin monitors, or `claude-review watch` in a terminal.
+// Prints one line per new review comment, for Claude Code plugin monitors, or `claude-review watch` in a terminal.
 // Waits for a review directory to appear, follows every one it finds under the working directory.
 import { closeSync, existsSync, openSync, readSync, statSync } from 'node:fs';
 import { join, relative } from 'node:path';

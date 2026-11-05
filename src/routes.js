@@ -5,12 +5,13 @@ import { extname, join, resolve, sep } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { overlayBundle } from './bundle.js';
 import { langFrom } from './i18n.js';
-import { journalPage, phonePage, phoneRedirectScript } from './pages.js';
+import { boardPage, isHandheld, journalPage, phonePage, phoneRedirectScript, siteRoute } from './pages.js';
 import { normalizeRoute } from './store.js';
 
 const MAX_BODY = 12 * 1024 * 1024;
 const RENDER = fileURLToPath(new URL('./render.js', import.meta.url));
 const RENDER_TIMEOUT_MS = 45_000;
+export const SNAPSHOT_CSP = "script-src 'none'; object-src 'none'; frame-src 'none'; connect-src 'none'; form-action 'none'";
 const TYPES = {
   '.html': 'text/html; charset=utf-8',
   '.png': 'image/png',
@@ -69,6 +70,16 @@ function renderThenLog(store, comment, baseUrl) {
   });
 }
 
+/** Renders the « after » picture of a comment, quietly (Claude needs no log line for it). */
+function renderAfter(store, id, baseUrl) {
+  const child = spawn(process.execPath, [RENDER, store.root, String(id), baseUrl, 'after'], { stdio: 'ignore' });
+  const timer = setTimeout(() => child.kill('SIGKILL'), RENDER_TIMEOUT_MS);
+  child.on('close', () => clearTimeout(timer));
+}
+
+/** An « after » picture is taken while the change is fresh: up to this long after Claude's first reply. */
+export const AFTER_WINDOW_MS = 60 * 60 * 1000;
+
 /** What the browser sends, minus anything unexpected. */
 function sanitize(body) {
   const pick = (v, max = 400) => (typeof v === 'string' ? v.slice(0, max) : undefined);
@@ -79,6 +90,7 @@ function sanitize(body) {
     title: pick(body.title, 300),
     viewport: body.viewport && typeof body.viewport === 'object' ? body.viewport : undefined,
     colorScheme: body.colorScheme === 'dark' ? 'dark' : 'light',
+    reducedMotion: body.reducedMotion === true ? true : undefined,
     theme: pick(body.theme, 40) ?? null,
     scroll: body.scroll && typeof body.scroll === 'object' ? body.scroll : { x: 0, y: 0 },
     click: body.click && typeof body.click === 'object' ? body.click : { x: 0, y: 0 },
@@ -92,7 +104,7 @@ function sanitize(body) {
 }
 
 /**
- * Actions (comment, publish) only come from the overlay itself: never from another site open in the same browser —
+ * Actions (comment, publish) only come from the overlay itself: never from another site open in the same browser:
  * requests from this computer skip the password, so a page elsewhere could otherwise post to localhost.
  */
 function fromOverlay(req, { needHeader = false } = {}) {
@@ -115,21 +127,33 @@ function fromOverlay(req, { needHeader = false } = {}) {
  * @param options.onComment   called with each stored comment
  * @param options.reloader    src/reload.js instance, when pages reload on change
  * @param options.publisher   src/publish.js instance, when the publish button is set up
+ * @param options.board       src/board.js instance, when the screens board is set up
  */
-export function createReviewRoutes(store, { lang = 'auto', screenshots = true, onComment, reloader = null, publisher = null } = {}) {
+export function createReviewRoutes(store, { lang = 'auto', screenshots = true, onComment, reloader = null, publisher = null, board = null } = {}) {
   return async function reviewRoutes(req, res, next) {
     const url = new URL(req.url ?? '/', 'http://localhost');
     const path = url.pathname;
     const L = langFrom(lang, req.headers['accept-language']);
     try {
       if (req.method === 'GET' && (path === '/__phone' || path.startsWith('/__phone/'))) {
-        const route = (path.slice('/__phone'.length) || '/') + url.search;
+        const route = siteRoute((path.slice('/__phone'.length) || '/') + url.search);
+        // A phone or a tablet shows the site itself: the frame only stands in for one on a computer.
+        if (isHandheld(req.headers)) {
+          res.writeHead(302, { Location: route, 'Cache-Control': 'no-store', Vary: 'User-Agent, Sec-CH-UA-Mobile' });
+          return res.end();
+        }
         return send(res, 200, 'text/html; charset=utf-8', phonePage({ L, route }));
       }
       if (path !== '/__review' && !path.startsWith('/__review/')) return next();
       const sub = path.slice('/__review'.length) || '/';
 
-      if (req.method === 'POST' && !fromOverlay(req, { needHeader: sub.startsWith('/publish') })) return json(res, 403, { error: 'not from the review overlay' });
+      if (req.method === 'POST' && !fromOverlay(req, { needHeader: sub.startsWith('/publish') || sub === '/cancel' || sub.startsWith('/board') })) return json(res, 403, { error: 'not from the review overlay' });
+
+      // The screens board: refresh on demand (the capture also runs on start and when project files change).
+      if (req.method === 'POST' && sub === '/board/refresh') {
+        if (!board) return json(res, 404, { error: 'no board command set up' });
+        return json(res, 200, { state: board.run('refresh') });
+      }
 
       if (req.method === 'POST' && (sub === '/publish' || sub === '/publish/cancel')) {
         if (!publisher) return json(res, 404, { error: 'no publish command set up' });
@@ -137,6 +161,46 @@ export function createReviewRoutes(store, { lang = 'auto', screenshots = true, o
         const started = publisher.start({ by: req.reviewer ?? 'reviewer' });
         if (started.error) return json(res, 409, { error: started.error, state: started.state });
         return json(res, 200, { state: started });
+      }
+
+      // The reviewer withdraws a comment Claude has not answered yet.
+      if (req.method === 'POST' && sub === '/cancel') {
+        let body;
+        try {
+          body = JSON.parse(await readBody(req));
+        } catch {
+          return json(res, 400, { error: 'invalid JSON' });
+        }
+        const comment = Number.isInteger(body?.id) ? store.comments().find((c) => c.id === body.id) : null;
+        if (!comment) return json(res, 404, { error: 'unknown comment' });
+        if (comment.status === 'done') return json(res, 409, { error: 'already answered by Claude' });
+        if (comment.status === 'open') {
+          const by = typeof body.by === 'string' && body.by.trim() ? body.by.trim().slice(0, 40) : (comment.author ?? null);
+          store.cancelComment(comment.id, by);
+          store.appendCancelLog(comment, by);
+        }
+        return json(res, 200, { id: comment.id, status: 'cancelled' });
+      }
+
+      // The page as the reviewer sees it once Claude's change is in: the « after » of the change log.
+      if (req.method === 'POST' && sub === '/after') {
+        let body;
+        try {
+          body = JSON.parse(await readBody(req));
+        } catch {
+          return json(res, 400, { error: 'invalid JSON' });
+        }
+        const comment = Number.isInteger(body?.id) ? store.comments().find((c) => c.id === body.id) : null;
+        if (!comment) return json(res, 404, { error: 'unknown comment' });
+        if (comment.status !== 'done') return json(res, 409, { error: 'not answered yet' });
+        if (comment.after) return json(res, 200, { id: comment.id, after: true });
+        if (Date.now() - Date.parse(comment.replies[0].at) > AFTER_WINDOW_MS) return json(res, 409, { error: 'too long after the change' });
+        if (typeof body.html !== 'string' || !body.html) return json(res, 400, { error: 'no page copy' });
+        const { viewport, colorScheme, scroll, click } = sanitize({ comment: '-', ...body });
+        if (store.setAfter(comment.id, { viewport, colorScheme, scroll, click }, body.html) && screenshots) {
+          renderAfter(store, comment.id, `${req.socket.encrypted ? 'https' : 'http'}://127.0.0.1:${req.socket.localPort}`);
+        }
+        return json(res, 200, { id: comment.id, after: true });
       }
 
       if (req.method === 'POST' && sub === '/') {
@@ -157,7 +221,28 @@ export function createReviewRoutes(store, { lang = 'auto', screenshots = true, o
       }
 
       if (req.method !== 'GET' && req.method !== 'HEAD') return next();
-      if (sub === '/overlay.js') return send(res, 200, 'text/javascript; charset=utf-8', overlayBundle({ lang, reload: Boolean(reloader), generation: reloader ? reloader.generation : null, publish: publisher ? { label: publisher.label } : null }));
+      if (sub === '/overlay.js') return send(res, 200, 'text/javascript; charset=utf-8', overlayBundle({ lang, reload: Boolean(reloader), generation: reloader ? reloader.generation : null, publish: publisher ? { label: publisher.label } : null, board: Boolean(board) }));
+      if (sub === '/board' || sub === '/board/') return send(res, 200, 'text/html; charset=utf-8', boardPage({ L, configured: Boolean(board) }));
+      if (sub === '/board/data') {
+        let data = null;
+        try {
+          data = JSON.parse(readFileSync(join(store.paths.board, 'board.json'), 'utf8'));
+        } catch {
+          /* not captured yet */
+        }
+        return json(res, 200, { board: data, state: board ? board.state() : null });
+      }
+      const boardFile = /^\/board\/(shots\/[\w.-]+\.(?:jpg|jpeg|png|webp))$/.exec(sub);
+      if (boardFile) {
+        const root = resolve(store.paths.board);
+        const full = resolve(join(root, boardFile[1]));
+        if (!full.startsWith(root + sep) || !existsSync(full)) return json(res, 404, { error: 'not found' });
+        res.statusCode = 200;
+        res.setHeader('Content-Type', TYPES[extname(full).toLowerCase()]);
+        // Pictures are addressed by content (?v=<hash>): they can be kept.
+        res.setHeader('Cache-Control', url.searchParams.has('v') ? 'private, max-age=31536000, immutable' : 'no-store');
+        return res.end(readFileSync(full));
+      }
       if (sub === '/phone.js') return send(res, 200, 'text/javascript; charset=utf-8', phoneRedirectScript());
       if (sub === '/replies') return json(res, 200, { replies: store.replies(Number(url.searchParams.get('after') ?? -1)) });
       if (sub === '/live') return json(res, 200, { reload: reloader ? reloader.generation : null, publish: publisher ? { label: publisher.label, state: publisher.state() } : null });
@@ -174,20 +259,25 @@ export function createReviewRoutes(store, { lang = 'auto', screenshots = true, o
           target: c.target ? { path: c.target.path, rect: c.target.rect } : null,
           screen: c.screen ?? null,
           dialog: c.dialog ?? null,
+          answeredAt: c.replies[0]?.at ?? null,
+          after: Boolean(c.after),
         }));
         return json(res, 200, { pins });
       }
       if (sub === '/comments') {
-        const status = ['open', 'done'].includes(url.searchParams.get('status')) ? url.searchParams.get('status') : 'all';
+        const status = ['open', 'done', 'cancelled'].includes(url.searchParams.get('status')) ? url.searchParams.get('status') : 'all';
         return json(res, 200, { comments: store.comments({ status }) });
       }
       if (sub === '/journal' || sub === '/journal/') return send(res, 200, 'text/html; charset=utf-8', journalPage({ L, store }));
 
-      const file = /^\/(\d+)\.(html|png)$/.exec(sub);
+      const file = /^\/(\d+)(\.after)?\.(html|png)$/.exec(sub);
       if (file) {
-        const full = file[2] === 'png' ? store.screenshotPath(file[1]) : store.snapshotPath(file[1]);
+        const later = Boolean(file[2]);
+        const full = file[3] === 'png' ? store.screenshotPath(file[1], { later }) : store.snapshotPath(file[1], { later });
         if (!existsSync(full)) return json(res, 404, { error: 'not found' });
-        return send(res, 200, TYPES[`.${file[2]}`], readFileSync(full));
+        // The page copy comes from a reviewer's browser: shown as a still picture, never run (no scripts, frames or requests).
+        if (file[3] === 'html') res.setHeader('Content-Security-Policy', SNAPSHOT_CSP);
+        return send(res, 200, TYPES[`.${file[3]}`], readFileSync(full));
       }
 
       // Free-form pages Claude can publish for reviewers (proposals, comparisons): .review/pages/…

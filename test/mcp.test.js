@@ -49,7 +49,7 @@ test('MCP: handshake, tools, comment with screenshot, reply, wait', async () => 
     assert.deepEqual(tools, ['list_comments', 'get_comment', 'reply', 'add_note', 'wait_for_comment', 'review_status']);
 
     const list = await mcp.call('tools/call', { name: 'list_comments', arguments: {} });
-    assert.match(list.result.content[0].text, /#1 \[open\] Ana \/welcome on span “jim” — “Centre the logo”/);
+    assert.match(list.result.content[0].text, /#1 \[open\] Ana \/welcome on span “jim”: “Centre the logo”/);
 
     const got = await mcp.call('tools/call', { name: 'get_comment', arguments: { id: 1 } });
     assert.match(got.result.content[0].text, /Components \(nearest first\): Logo/);
@@ -71,7 +71,7 @@ test('MCP: handshake, tools, comment with screenshot, reply, wait', async () => 
       writeFileSync(store.screenshotPath(n.id), PNG);
     }, 600);
     const arrived = await waiting;
-    assert.match(arrived.result.content[0].text, /Comment #2 — open/);
+    assert.match(arrived.result.content[0].text, /Comment #2 \(open\)/);
 
     const status = await mcp.call('tools/call', { name: 'review_status', arguments: {} });
     assert.match(status.result.content[0].text, /Comments: 2 total, 1 open/);

@@ -45,7 +45,7 @@ export function normalizeRoute(route) {
   return path.length > 1 ? path.replace(/\/+$/, '') : '/';
 }
 
-/** One line per comment in inbox.log — what a watcher (and Claude) sees first. */
+/** One line per comment in inbox.log: what a watcher (and Claude) sees first. */
 export function formatLogLine(comment, suffix = '') {
   const who = comment.author ? ` [${comment.author}]` : '';
   const t = comment.target;
@@ -73,6 +73,7 @@ export function createStore(dir = '.review') {
     devices: join(root, 'devices.json'),
     lockouts: join(root, 'lockouts.json'),
     publish: join(root, 'publish'),
+    board: join(root, 'board'),
   };
 
   const ensure = () => mkdirSync(paths.inbox, { recursive: true });
@@ -117,6 +118,47 @@ export function createStore(dir = '.review') {
 
   const replies = (after = -1) => readJsonl(paths.replies).filter((r) => r.n > after);
 
+  const cancelPath = (id) => join(paths.inbox, `${Number(id)}.cancelled`);
+  /** `{ at, by }` when the reviewer withdrew this comment before Claude answered it, otherwise null. */
+  function cancelled(id) {
+    if (!existsSync(cancelPath(id))) return null;
+    try {
+      return JSON.parse(readFileSync(cancelPath(id), 'utf8'));
+    } catch {
+      return { at: null, by: null };
+    }
+  }
+
+  // « After » picture of a comment: the page as the reviewer saw it once Claude's change was in (see POST /__review/after).
+  const afterPath = (id, ext) => join(paths.inbox, `${Number(id)}.after.${ext}`);
+  /** `{ at, viewport, scroll, click, colorScheme }` of the « after » copy of the page, or null. */
+  function after(id) {
+    if (!existsSync(afterPath(id, 'json'))) return null;
+    try {
+      return JSON.parse(readFileSync(afterPath(id, 'json'), 'utf8'));
+    } catch {
+      return null;
+    }
+  }
+  /** Stores the « after » copy of the page once; false when there already is one. */
+  function setAfter(id, meta, html) {
+    try {
+      writeFileSync(afterPath(id, 'json'), JSON.stringify({ at: new Date().toISOString(), ...meta }), { flag: 'wx' });
+    } catch (err) {
+      if (err.code === 'EEXIST') return false;
+      throw err;
+    }
+    writeFileSync(afterPath(id, 'html'), html);
+    return true;
+  }
+
+  /** The reviewer withdraws an open comment: Claude must leave it alone. Returns the stored mark. */
+  function cancelComment(id, by = null) {
+    const mark = { at: new Date().toISOString(), by: by ? String(by).slice(0, 40) : null };
+    writeFileSync(cancelPath(id), JSON.stringify(mark));
+    return mark;
+  }
+
   /** Replies are what the reviewer sees as a toast; a comment with at least one reply is "done". */
   function addReply(to, text) {
     mkdirSync(root, { recursive: true });
@@ -135,7 +177,7 @@ export function createStore(dir = '.review') {
     return note;
   }
 
-  /** Comments with their replies and status, oldest first. */
+  /** Comments with their replies and status (open, done, or cancelled by the reviewer), oldest first. */
   function comments({ status = 'all', route } = {}) {
     const all = readJsonl(paths.replies);
     return ids()
@@ -143,14 +185,30 @@ export function createStore(dir = '.review') {
       .filter(Boolean)
       .map((c) => {
         const own = all.filter((r) => Number(r.to) === c.id).map(({ text, at }) => ({ text, at }));
-        return { ...c, replies: own, status: own.length ? 'done' : 'open' };
+        const withdrawn = own.length ? null : cancelled(c.id);
+        const later = own.length ? after(c.id) : null;
+        return {
+          ...c,
+          replies: own,
+          status: own.length ? 'done' : withdrawn ? 'cancelled' : 'open',
+          ...(withdrawn ? { cancelled: withdrawn } : {}),
+          ...(later ? { after: { at: later.at } } : {}),
+        };
       })
       .filter((c) => status === 'all' || c.status === status)
       .filter((c) => route === undefined || normalizeRoute(c.route) === normalizeRoute(route));
   }
 
-  const snapshotPath = (id) => join(paths.inbox, `${Number(id)}.html`);
-  const screenshotPath = (id) => join(paths.inbox, `${Number(id)}.png`);
+  const snapshotPath = (id, { later = false } = {}) => (later ? afterPath(id, 'html') : join(paths.inbox, `${Number(id)}.html`));
+  const screenshotPath = (id, { later = false } = {}) => (later ? afterPath(id, 'png') : join(paths.inbox, `${Number(id)}.png`));
+
+  /** The log line that tells Claude a comment was withdrawn. */
+  function appendCancelLog(comment, by = null) {
+    mkdirSync(root, { recursive: true });
+    const who = comment.author ? ` [${comment.author}]` : '';
+    const text = String(comment.comment ?? '').replace(/\s+/g, ' ').slice(0, 120);
+    appendFileSync(paths.log, `#${comment.id}${who}  CANCELLED${by ? ` by ${by}` : ''}: do not handle it  “${text}”\n`);
+  }
 
   function appendLog(comment, suffix = '') {
     mkdirSync(root, { recursive: true });
@@ -220,6 +278,11 @@ export function createStore(dir = '.review') {
     comments,
     replies,
     addReply,
+    cancelled,
+    cancelComment,
+    after,
+    setAfter,
+    appendCancelLog,
     notes,
     addNote,
     snapshotPath,

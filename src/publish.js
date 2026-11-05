@@ -135,7 +135,7 @@ export function createPublisher(store, { command, label = null, cwd = process.cw
   }
 
   /**
-   * First call: SIGTERM to the command's process group, and the command decides — a deploy script may finish the
+   * First call: SIGTERM to the command's process group, and the command decides: a deploy script may finish the
    * upload it started rather than leave production half-done. Second call while it is still stopping: SIGKILL.
    */
   function cancel() {

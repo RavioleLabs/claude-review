@@ -1,0 +1,145 @@
+// Isolated mobile review: temporary store and ephemeral ports, no real review comments.
+import assert from 'node:assert/strict';
+import http from 'node:http';
+import { test } from 'node:test';
+import { chromium, webkit, devices } from 'playwright';
+import { overlayBundle } from '../src/bundle.js';
+import { t } from '../src/i18n.js';
+import { startProxy } from '../src/proxy.js';
+import { createStore } from '../src/store.js';
+import { tempDir } from './helpers.js';
+
+const html = `<!doctype html><html><head><meta name="viewport" content="width=device-width,initial-scale=1"><title>Isolated review</title>
+<style>body{margin:0;min-height:1800px}h1{margin:0;padding:60px 12px 30px}button,a{font:16px system-ui}#edge{position:fixed;right:0;top:42%;width:34px;height:48px}#pin-target{position:absolute;left:40px;top:180px;width:150px;height:48px}#nav{display:block;margin:80px 12px;min-height:44px}</style></head>
+<body><h1>Test mobile</h1><button id="edge" onclick="this.dataset.taps=Number(this.dataset.taps||0)+1">Bord</button><button id="pin-target" onclick="this.dataset.taps=Number(this.dataset.taps||0)+1">Cardio</button><button id="nav" onclick="history.pushState({},'', '/other');document.querySelector('h1').textContent='Autre écran'">Naviguer dans l’app</button></body></html>`;
+
+for (const [name, engine, lang] of [['chromium', chromium, 'fr'], ['webkit', webkit, 'en']]) test(`mobile ${name}: stowed tools preserve drafts, pins and touch access`, { timeout: 60000 }, async () => {
+  const store = createStore(tempDir());
+  const comment = store.addComment({ comment: 'Fixture on Cardio', route: '/menu', click: { x: 100, y: 204 }, scroll: { x: 0, y: 0 }, target: { path: '#pin-target', rect: { x: 40, y: 180, width: 150, height: 48 } } });
+  const before = store.getComment(comment.id);
+  const upstream = http.createServer((req, res) => { res.writeHead(200, { 'content-type': 'text/html' }); res.end(html); });
+  await new Promise(resolve => upstream.listen(0, '127.0.0.1', resolve));
+  let proxy, browser;
+  try {
+    proxy = await startProxy({ store, target: `http://127.0.0.1:${upstream.address().port}`, port: 0, host: '127.0.0.1', screenshots: false, lang });
+    const base = `http://127.0.0.1:${proxy.address().port}`;
+    const L = t(lang);
+    browser = await engine.launch();
+    const context = await browser.newContext({ ...devices['iPhone 13'] });
+    // Render every optional tab without running a publish or board command.
+    await context.route('**/__review/overlay.js', route => route.fulfill({ contentType: 'text/javascript', body: overlayBundle({ lang, publish: { label: 'Test publish' }, board: true }) }));
+    const page = await context.newPage();
+    const errors = [], posts = [];
+    page.on('pageerror', error => errors.push(error.message));
+    page.on('request', request => { if (request.method() === 'POST' && new URL(request.url()).pathname === '/__review') posts.push(request.url()); });
+    await page.clock.install();
+    await page.goto(`${base}/__phone/menu`);
+    await page.waitForURL(`${base}/menu`);
+    assert.equal(await page.locator('iframe').count(), 0, 'mobile __phone is the app itself');
+    const stow = page.getByRole('button', { name: L.stowTools, exact: true });
+    const restore = page.getByRole('button', { name: L.restoreTools, exact: true });
+    const eye = page.getByRole('button', { name: L.pinsToggle, exact: true });
+    await page.locator('.cr-mark').waitFor();
+    assert.equal(await page.evaluate(() => document.elementFromPoint(innerWidth - 17, innerHeight * .42 + 24).classList.contains('cr-fab')), true, 'old tab covers app button');
+    await page.locator('.cr-mark').tap();
+    await page.locator('.cr-card').waitFor();
+    await page.evaluate(() => { window.testCard = document.querySelector('.cr-card'); });
+    const stowBounds = await stow.boundingBox();
+    assert.ok(stowBounds.width >= 44 && stowBounds.height >= 44);
+    await stow.tap();
+    assert.equal(await page.locator('.cr-card').isVisible(), false);
+    assert.equal(await page.evaluate(() => window.testCard === document.querySelector('.cr-card')), true, 'card DOM retained');
+    assert.equal(await page.locator('.cr-tab:visible, .cr-mark:visible, .cr-layer:visible').count(), 0);
+    const reminder = await restore.boundingBox();
+    assert.ok(reminder.width >= 44 && reminder.height >= 44);
+    assert.equal(await restore.evaluate(node => getComputedStyle(node).position), 'static');
+    await page.locator('#edge').tap();
+    await page.locator('#pin-target').tap();
+    assert.equal(await page.locator('#edge').getAttribute('data-taps'), '1');
+    assert.equal(await page.locator('#pin-target').getAttribute('data-taps'), '1');
+    await page.evaluate(() => scrollTo(0, 600));
+    assert.ok((await restore.boundingBox()).y < -500, 'reminder scrolls away with the page');
+    await page.evaluate(() => scrollTo(0, 0));
+    await restore.tap();
+    await page.locator('.cr-card').waitFor();
+    assert.equal(await page.locator('.cr-card').textContent().then(text => text.includes('Fixture on Cardio')), true);
+    await page.locator('.cr-card').getByRole('button', { name: L.close, exact: true }).tap();
+
+    await eye.tap();
+    await stow.tap();
+    await restore.tap();
+    assert.equal(await eye.getAttribute('aria-pressed'), 'false', 'stowing does not turn pins back on');
+    assert.equal(await page.evaluate(() => localStorage.getItem('claude-review:pins')), '0');
+    await page.getByRole('button', { name: L.fab, exact: true }).tap();
+    await page.touchscreen.tap(100, 80);
+    const textarea = page.locator('.cr-box textarea');
+    await textarea.fill('Unfinished draft, kept verbatim');
+    await page.locator('.cr-box input').fill('Tester');
+    await textarea.focus();
+    await page.evaluate(() => { window.testBox = document.querySelector('.cr-box'); document.querySelector('.cr-box textarea').setSelectionRange(3, 9); });
+    const draft = await page.evaluate(() => sessionStorage.getItem('claude-review:draft'));
+    await stow.tap();
+    await page.keyboard.press('Escape');
+    assert.equal(await page.evaluate(() => sessionStorage.getItem('claude-review:draft')), draft, 'Escape leaves hidden draft alone');
+    await page.locator('#edge').tap();
+    await restore.tap();
+    assert.equal(await page.evaluate(() => window.testBox === document.querySelector('.cr-box')), true, 'composer DOM retained');
+    assert.equal(await textarea.inputValue(), 'Unfinished draft, kept verbatim');
+    assert.equal(await page.locator('.cr-box input').inputValue(), 'Tester');
+    assert.equal(await textarea.evaluate(node => document.activeElement === node), true, 'focus restored to the editor');
+    assert.deepEqual(await textarea.evaluate(node => [node.selectionStart, node.selectionEnd]), [3, 9]);
+
+    await stow.tap();
+    const nextPins = page.waitForResponse(response => response.url().includes('/pins?route=%2Fother'));
+    await page.locator('#nav').tap();
+    await page.waitForURL(`${base}/other`);
+    await nextPins;
+    assert.equal(await page.evaluate(() => sessionStorage.getItem('claude-review:draft')), draft);
+    await restore.tap();
+    assert.equal(await textarea.isVisible(), false, 'old-route composer is not shown over another page');
+    assert.equal(await page.evaluate(() => window.testBox === document.querySelector('.cr-box')), true, 'navigation retained composer DOM');
+    await page.locator('#pin-target').tap();
+    assert.equal(await page.evaluate(() => sessionStorage.getItem('claude-review:draft')), draft);
+    await stow.tap();
+    await page.reload();
+    await restore.waitFor();
+    assert.equal(await page.locator('.cr-tab:visible, .cr-layer:visible').count(), 0);
+    assert.equal(await page.evaluate(() => sessionStorage.getItem('claude-review:draft')), draft);
+    await page.goto(`${base}/__phone/menu`);
+    await page.waitForURL(`${base}/menu`);
+    await restore.waitFor();
+    await restore.tap();
+    assert.equal(await textarea.inputValue(), 'Unfinished draft, kept verbatim', 'draft restored only on its original route');
+    assert.equal(await textarea.evaluate(node => document.activeElement === node), true);
+    assert.equal(await eye.getAttribute('aria-pressed'), 'false');
+    await page.getByRole('button', { name: L.cancel, exact: true }).tap();
+    assert.equal(await page.evaluate(() => sessionStorage.getItem('claude-review:draft')), null, 'deliberate Cancel still works');
+
+    store.addReply(comment.id, 'Fixture reply');
+    await page.locator('.cr-toast').waitFor();
+    await page.evaluate(() => { window.testToast = document.querySelector('.cr-toast'); });
+    await stow.tap();
+    await page.clock.fastForward(11000);
+    assert.equal(await page.locator('.cr-toast').isVisible(), false);
+    assert.equal(await page.evaluate(() => window.testToast === document.querySelector('.cr-toast')), true, 'hidden toast has not expired');
+    store.addReply(comment.id, 'Reply arriving while tools are away');
+    await page.clock.fastForward(3000);
+    await page.locator('.cr-toast', { hasText: 'Reply arriving while tools are away' }).waitFor({ state: 'attached' });
+    assert.equal(await page.locator('.cr-toast').isVisible(), false, 'new reply does not cover the app');
+    await restore.tap();
+    await page.locator('.cr-toast', { hasText: 'Reply arriving while tools are away' }).waitFor();
+    await stow.tap();
+    const otherTab = await context.newPage();
+    await otherTab.goto(`${base}/menu`);
+    await otherTab.getByRole('button', { name: L.stowTools, exact: true }).waitFor();
+    assert.equal(await otherTab.locator('.cr-restore').isVisible(), false, 'new tab has its own tools state');
+    assert.equal(await otherTab.getByRole('button', { name: L.pinsToggle, exact: true }).getAttribute('aria-pressed'), 'false', 'pin preference remains shared');
+    assert.deepEqual(store.getComment(comment.id), before, 'stored comment unchanged');
+    assert.deepEqual(posts, [], 'no comment sent');
+    assert.deepEqual(errors, []);
+  } finally {
+    await browser?.close();
+    proxy?.close();
+    upstream.close();
+  }
+});

@@ -10,7 +10,7 @@ export function Home() {
       <section className="hero">
         <p className="kicker">Open until 6 pm</p>
         <h1>Good coffee, no queue.</h1>
-        <p className="lead">Order from your phone and pick it up at the counter when it's ready — usually in under five minutes.</p>
+        <p className="lead">Order from your phone and pick it up at the counter when it's ready, usually in under five minutes.</p>
         <Link to="/menu" className="cta">
           Order ahead
         </Link>

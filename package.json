@@ -1,7 +1,7 @@
 {
   "name": "claude-review",
   "version": "0.1.0",
-  "description": "Live design review for web apps: reviewers tap any spot of your running site — on a computer, a phone, or remotely behind a password — and Claude gets the comment with a screenshot, changes the code live and replies on their screen.",
+  "description": "Live design review for web apps: reviewers tap any spot of your running site (on a computer, a phone, or remotely behind a password) and Claude gets the comment with a screenshot, changes the code live and replies on their screen.",
   "type": "module",
   "license": "MIT",
   "bin": {

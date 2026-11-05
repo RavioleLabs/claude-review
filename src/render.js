@@ -1,15 +1,18 @@
 #!/usr/bin/env node
 // Screenshot of a comment: Chromium (Playwright) renders the DOM copy served by the proxy at the reviewer's viewport,
 // size, pixel density and colour scheme, restores the scroll positions, rings the tapped spot and outlines the element.
-//   node src/render.js <review dir> <comment id> <base url>
+//   node src/render.js <review dir> <comment id> <base url> [after]
+// With `after`: the copy of the page taken once Claude's change was in (<id>.after.html → <id>.after.png).
 // Exit codes: 0 ok, 3 Playwright missing, 1 other error. Runs as a child process so a crash never touches the proxy.
 import { createStore } from './store.js';
 
-const [dir, id, base] = process.argv.slice(2);
+const [dir, id, base, which] = process.argv.slice(2);
+const later = which === 'after';
 const store = createStore(dir);
-const comment = store.getComment(id);
-if (!comment) {
-  console.error(`comment ${id} not found`);
+const found = store.getComment(id);
+const comment = later && found ? { id: found.id, ...store.after(id) } : found;
+if (!found || (later && !store.after(id))) {
+  console.error(`comment ${id}${later ? ' (after)' : ''} not found`);
   process.exit(1);
 }
 
@@ -36,7 +39,7 @@ try {
     colorScheme: colorScheme === 'dark' ? 'dark' : 'light',
   });
   const page = await context.newPage();
-  await page.goto(`${base}/__review/${comment.id}.html`, { waitUntil: 'networkidle', timeout: 20_000 }).catch(() => {});
+  await page.goto(`${base}/__review/${comment.id}${later ? '.after' : ''}.html`, { waitUntil: 'networkidle', timeout: 20_000 }).catch(() => {});
   await page.evaluate(
     async ({ x, y, sx, sy }) => {
       await document.fonts?.ready;
@@ -57,7 +60,7 @@ try {
     },
     { x: click.x, y: click.y, sx: scroll.x ?? 0, sy: scroll.y ?? 0 },
   );
-  await page.screenshot({ path: store.screenshotPath(comment.id) });
+  await page.screenshot({ path: store.screenshotPath(comment.id, { later }) });
 } finally {
   await browser.close();
 }

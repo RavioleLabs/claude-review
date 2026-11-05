@@ -1,4 +1,4 @@
-// Password gate. With a password in .review/gate.env, every request needs a signed cookie — except requests made
+// Password gate. With a password in .review/gate.env, every request needs a signed cookie, except requests made
 // directly from this machine (your own browser, the screenshot renderer). One wrong password per address (by default)
 // locks it out for an hour; only the first few devices that enter the password are let in (three by default), each
 // with its own cookie, listed in .review/devices.json. Changing the password signs everyone out and empties the list.
@@ -75,9 +75,18 @@ function cookieOf(req) {
 
 const LOOPBACK = new Set(['127.0.0.1', '::1', '::ffff:127.0.0.1']);
 
+/**
+ * The address bar says localhost. A web page can point its own domain at 127.0.0.1 (DNS rebinding) and reach this port
+ * from your browser: its requests arrive from loopback too, but with its own name in Host, so they still need the password.
+ */
+export function loopbackHost(host) {
+  const name = String(host ?? '').toLowerCase().replace(/:\d+$/, '');
+  return name === 'localhost' || name.endsWith('.localhost') || name === '127.0.0.1' || name === '[::1]';
+}
+
 /** A request typed on this machine, not relayed by a tunnel or coming from the network. */
 export function isLocal(req) {
-  return LOOPBACK.has(req.socket.remoteAddress ?? '') && !req.headers['cf-connecting-ip'] && !req.headers['x-forwarded-for'];
+  return LOOPBACK.has(req.socket.remoteAddress ?? '') && loopbackHost(req.headers.host) && !req.headers['cf-connecting-ip'] && !req.headers['x-forwarded-for'];
 }
 
 function clientAddress(req) {

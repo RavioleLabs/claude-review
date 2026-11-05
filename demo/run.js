@@ -1,4 +1,4 @@
-// npm run demo [-- --public] — the demo café app on Vite, with claude-review in front of it.
+// npm run demo [-- --public]: the demo café app on Vite, with claude-review in front of it.
 import { spawn } from 'node:child_process';
 import net from 'node:net';
 import { fileURLToPath } from 'node:url';
