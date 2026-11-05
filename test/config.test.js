@@ -25,6 +25,7 @@ test('defaults without a config file', () => {
     attempts: 1,
     devices: 3,
     publish: null,
+    board: null,
   });
 });
 
@@ -45,6 +46,7 @@ test('.review/config.json sets the options; the command line wins', () => {
   assert.equal(fromFile.devices, 5);
   assert.equal(fromFile.screenshots, false);
   assert.deepEqual(fromFile.publish, { command: 'node tools/ship.mjs', label: 'Mettre en ligne' });
+  assert.equal(fromFile.board, null);
 
   const flags = startOptions({ port: '3000', lang: 'en', 'no-reload': true, devices: '1', publish: 'npm run ship' }, config);
   assert.equal(flags.target, 'http://localhost:3000');
@@ -84,4 +86,15 @@ test('CLI: devices, unlock, status', () => {
   assert.match(run('unlock'), /1 address/);
   assert.deepEqual(store.lockouts(), {});
   assert.match(run('status'), /Devices +1 signed in/);
+});
+
+test('board: a command, watched folders optional; a board without command is refused', () => {
+  const store = createStore(tempDir());
+  store.ensure();
+  writeFileSync(store.paths.config, JSON.stringify({ board: { command: 'node scripts/board.mjs', watch: ['src'] } }));
+  assert.deepEqual(startOptions({}, readConfig(store)).board, { command: 'node scripts/board.mjs', watch: ['src'] });
+  writeFileSync(store.paths.config, JSON.stringify({ board: 'npm run board' }));
+  assert.deepEqual(startOptions({}, readConfig(store)).board, { command: 'npm run board', watch: true });
+  writeFileSync(store.paths.config, JSON.stringify({ board: { watch: true } }));
+  assert.throws(() => readConfig(store), /“board” needs a “command”/);
 });

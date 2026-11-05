@@ -101,6 +101,10 @@ try {
   assert.ok(mx >= cortado.x - 1 && mx <= cortado.x + cortado.width + 1 && my >= cortado.y - 1 && my <= cortado.y + cortado.height + 1, `marker on “Add Cortado” (marker at ${mx},${my})`);
   await page.locator('.cr-mark.done').click();
   await page.locator('.cr-card', { hasText: 'Title enlarged' }).waitFor();
+  // The card shows the page as it was when the comment was sent…
+  await page.locator('.cr-card .cr-shot', { hasText: 'Before' }).waitFor();
+  // …and the reviewer's page sends the « after » copy once the change is answered.
+  await until(() => existsSync(`${dir}/inbox/1.after.png`), 'after picture', 45_000);
   await page.getByRole('button', { name: 'Show or hide comment markers' }).click();
   assert.equal(await page.locator('.cr-mark').isVisible(), false);
   step('reply toast, green marker with its card, markers hidden');
@@ -125,6 +129,46 @@ try {
   await page.waitForTimeout(1500);
   assert.equal(await page.locator('.cr-mark', { hasText: '2' }).count(), 0, 'not on the cart list');
   step('markers scoped to the screen they were made on');
+
+  // A comment being written survives a page reload; a deliberate Cancel forgets it.
+  await page.getByRole('button', { name: 'Send a design comment to Claude' }).click();
+  const heading = await page.getByRole('heading', { name: 'Your order' }).boundingBox();
+  await page.mouse.click(heading.x + 20, heading.y + heading.height / 2);
+  await page.locator('.cr-box textarea').fill('Half-written thought');
+  await page.reload();
+  await page.locator('.cr-box', { hasText: 'draft restored' }).waitFor();
+  assert.equal(await page.locator('.cr-box textarea').inputValue(), 'Half-written thought');
+  // Tapping elsewhere moves the box and keeps the text.
+  await page.mouse.click(200, 700);
+  assert.equal(await page.locator('.cr-box textarea').inputValue(), 'Half-written thought');
+  await page.getByRole('button', { name: 'Cancel', exact: true }).click();
+  await page.reload();
+  await page.getByRole('heading', { name: 'Your order' }).waitFor();
+  await page.waitForTimeout(500);
+  assert.equal(await page.locator('.cr-box').count(), 0, 'cancelled draft stays gone');
+  step('a draft survives a reload, moves with the box, Cancel forgets it');
+
+  // The reviewer changes their mind: an open comment is withdrawn from its marker, Claude is told to leave it alone.
+  await page.getByRole('button', { name: 'Send a design comment to Claude' }).click();
+  await page.mouse.click(heading.x + 20, heading.y + heading.height / 2);
+  await page.locator('.cr-box textarea').fill('Actually, never mind');
+  await page.getByRole('button', { name: 'Send', exact: true }).click();
+  await page.locator('.cr-toast', { hasText: 'Sent (#3)' }).waitFor();
+  await page.locator('.cr-mark.open', { hasText: '3' }).click();
+  await page.getByRole('button', { name: 'Cancel this request' }).click();
+  await page.getByRole('button', { name: 'Yes, cancel it' }).click();
+  await page.locator('.cr-toast', { hasText: 'Comment #3 cancelled' }).waitFor();
+  await until(async () => (await page.locator('.cr-mark', { hasText: '3' }).count()) === 0, 'withdrawn marker gone');
+  await until(() => watcher.output().includes('#3 [Ana]  CANCELLED by Ana'), 'watch line for the withdrawal');
+  assert.throws(() => execFileSync(process.execPath, [BIN, 'reply', '3', 'Done', '--dir', dir], { stdio: 'pipe' }), 'no reply to a withdrawn comment');
+  step('an open comment withdrawn from its marker: marker gone, Claude told, no reply possible');
+
+  // On a phone, the phone-frame address shows the site itself.
+  await page.goto(`http://localhost:${LISTEN}/__phone/menu`);
+  await page.waitForURL(`http://localhost:${LISTEN}/menu`);
+  await page.getByRole('heading', { name: 'Menu' }).waitFor();
+  assert.equal(await page.locator('iframe').count(), 0);
+  step('on a phone, /__phone/ opens the site itself, no frame');
 
   // Journal and phone frame.
   const journal = await (await fetch(`http://localhost:${LISTEN}/__review/journal`)).text();
