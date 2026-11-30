@@ -198,3 +198,7 @@ No runtime dependencies. Node ≥ 20.10.
 ## License
 
 MIT
+
+---
+
+claude-review is an independent project. It is not affiliated with, sponsored or endorsed by Anthropic. Claude is a trademark of Anthropic, PBC.
