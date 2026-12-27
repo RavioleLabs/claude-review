@@ -1,6 +1,6 @@
 {
   "name": "claude-review",
-  "owner": { "name": "claude-review contributors" },
+  "owner": { "name": "RavioleLabs" },
   "description": "Live design review for web apps, straight into Claude Code.",
   "plugins": [
     {

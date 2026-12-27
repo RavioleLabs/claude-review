@@ -6,11 +6,10 @@ with a screenshot, the element and the UI component, changes the code, and the p
 together with Claude's reply.
 
 ```
-npx claude-review start
+npx --yes github:RavioleLabs/claude-review start --local
 ```
 
-That's it: it finds your dev server, puts the review layer in front of it, and prints the addresses and the
-password. Your project is not modified: no plugin to add, no code to import. Works with any dev server that serves
+The command finds a running dev server and prints a review address for this computer. Remove `--local` only when you want to test on another device on a trusted network. The proxy works with dev servers that serve
 HTML: Vite, Next.js, Astro, SvelteKit, Nuxt, Remix, Rails, Django, a static server…
 
 ```
@@ -18,31 +17,31 @@ HTML: Vite, Next.js, Astro, SvelteKit, Nuxt, Remix, Rails, Django, a static serv
 
   On this computer  http://localhost:5180
   On your phone     http://192.168.1.42:5180   (same Wi-Fi)
-  Password          cedar-maple-onyx-42   (one try per address, never asked on this computer)
+  Password          [generated locally]   (one try per address, never asked on this computer)
   Devices           0/3 signed in   (claude-review devices)
   Change log        http://localhost:5180/__review/journal
 ```
 
-Add `--public` for a link that works from anywhere (free Cloudflare quick tunnel, same password).
+The sample above shows network mode. Use a disposable demo site before sharing a review link. A review can contain page text, rendered images, comments and other sensitive information.
 
 ## Try it in one minute
 
 ```
-git clone https://github.com/<owner>/claude-review && cd claude-review
+git clone https://github.com/RavioleLabs/claude-review && cd claude-review
 npm install
-npm run demo        # a small café app (React + Vite) with the review layer in front of it
+npm run demo -- --local        # a small café app (React + Vite) with the review layer in front of it
 ```
 
-Open the phone address it prints, tap 💬, tap an *Add* button and write “too small to tap”. Then, in another
+Open the local address it prints, tap 💬, tap an *Add* button and write “too small to tap”. Then, in another
 terminal of the same folder, run `claude --plugin-dir .` and say *“watch the review”*: Claude reads the comment,
-fixes `demo/src/style.css`, and the answer pops up on your phone.
+fixes `demo/src/style.css`, and the answer pops up in the browser.
 
 ## With Claude Code
 
 Install the plugin once:
 
 ```
-/plugin marketplace add <owner>/claude-review
+/plugin marketplace add RavioleLabs/claude-review
 /plugin install claude-review@claude-review
 ```
 
@@ -56,7 +55,19 @@ edits the code, replies on the reviewer's screen. The plugin brings:
 - a **monitor** that notifies Claude of each new comment while the review runs;
 - the `claude-review` command on Claude's PATH.
 
-Other MCP clients (Cursor, Claude Desktop…): `npx claude-review mcp` is a standard stdio MCP server.
+## With Codex or another MCP client
+
+Use the same project folder for both the running proxy and the MCP session. If they run in different folders, set `CLAUDE_REVIEW_DIR` to the same absolute review directory for both processes. For example, after cloning the repository, install its dependencies and run `npx playwright install chromium` to enable screenshots.
+
+```toml
+[mcp_servers.design_review]
+command = "node"
+args = ["/absolute/path/to/claude-review/bin/claude-review", "mcp"]
+```
+
+Replace the example path with the location of your checkout. The MCP client starts the stdio process. In your web project, start the proxy with `node /absolute/path/to/claude-review/bin/claude-review start --local` and open the printed URL. Leave a comment and ask your assistant to list open comments, inspect the selected element and show the proposed change.
+
+Choose a non-sensitive test page. Keep review data out of source control. Check the change in your browser before sharing a reply.
 
 ## For reviewers
 
@@ -186,7 +197,7 @@ can run on its own: the format is documented in [docs/protocol.md](docs/protocol
 
 ```
 npm install
-npm run demo        # the demo app behind the proxy
+npm run demo -- --local        # the demo app behind the proxy
 npm test            # unit + integration (proxy, gate, MCP)
 npm run test:e2e    # Chromium: comment, React components, screenshot, reply, markers, HMR, password, devices, reload, publish
 claude plugin validate .

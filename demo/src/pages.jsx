@@ -23,7 +23,7 @@ export function Home() {
       </div>
       <section className="visit">
         <h2 className="section-title">Visit us</h2>
-        <p>12 Canal Street · Mon-Sat 7:30-18:00 · Sun 9:00-15:00</p>
+        <p>12 Canal Street · Mon to Sat 7:30 to 18:00 · Sun 9:00 to 15:00</p>
       </section>
     </main>
   );

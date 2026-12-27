@@ -1,3 +1,4 @@
+import { randomUUID } from 'node:crypto';
 import assert from 'node:assert/strict';
 import { after, before, test } from 'node:test';
 import http from 'node:http';
@@ -6,6 +7,7 @@ import { startProxy } from '../src/proxy.js';
 import { createStore } from '../src/store.js';
 import { request, startUpstream, tempDir } from './helpers.js';
 
+const testPassphrase = randomUUID();
 let upstream;
 const proxies = [];
 
@@ -20,14 +22,14 @@ after(() => {
 
 async function review(options = {}) {
   const store = createStore(tempDir());
-  setPassword(store, 'right-password-1');
+  setPassword(store, testPassphrase);
   const proxy = await startProxy({ store, target: `http://127.0.0.1:${upstream.address().port}`, port: 0, host: '127.0.0.1', screenshots: false, ...options });
   proxies.push(proxy);
   return { store, base: `http://127.0.0.1:${proxy.address().port}` };
 }
 
 const from = (ip, ua = 'Mozilla/5.0 (iPhone; CPU iPhone OS 18_0 like Mac OS X) Version/18.0 Mobile/15E148 Safari/604.1') => ({ 'cf-connecting-ip': ip, 'user-agent': ua });
-const signIn = (base, headers, password = 'right-password-1') =>
+const signIn = (base, headers, password = testPassphrase) =>
   request(`${base}/__gate`, { method: 'POST', headers: { ...headers, 'content-type': 'application/x-www-form-urlencoded' }, body: `password=${password}&next=%2F` });
 const cookieOf = (res) => res.headers.get('set-cookie')?.split(';')[0] ?? '';
 

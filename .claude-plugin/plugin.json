@@ -3,7 +3,7 @@
   "displayName": "Claude Review",
   "version": "0.1.0",
   "description": "Live design review: people tap any spot of your running app (computer, phone, or remotely behind a password) and comment; Claude gets it with a screenshot, changes the code live and replies on their screen.",
-  "author": { "name": "claude-review contributors" },
+  "author": { "name": "RavioleLabs" },
   "license": "MIT",
   "keywords": ["design-review", "feedback", "ui", "live-preview", "mcp"],
   "mcpServers": {
